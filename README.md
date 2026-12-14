@@ -68,8 +68,8 @@ ForgeBox Enterprise Platform separates presentation, control-plane APIs, multi-e
 ```mermaid
 flowchart TD
 
-    A["🌐 Browser"]
-    B["⚛️ ForgeBox Studio Web UI<br/>React + TypeScript + Tailwind"]
+    A["Browser"]
+    B["ForgeBox Studio Web UI<br/>React + TypeScript + Tailwind"]
 
     C["Frontend<br/>Vite Production Bundle<br/>Nginx Reverse Proxy / K8s Ingress"]
 
@@ -78,20 +78,20 @@ flowchart TD
     E["Connection Engine"]
 
     E1["Oracle Thin TCP"]
-    E2["🐘 PostgreSQL"]
-    E3["🔄 ETL Runner"]
+    E2["PostgreSQL"]
+    E3["ETL Runner"]
     E4["AI Copilot"]
-    E5["🛡️ Governance"]
+    E5["Governance"]
 
-    F["☁️ Databases & Cloud Platforms"]
+    F["Databases & Cloud Platforms"]
 
-    F1["🐘 PostgreSQL"]
-    F2["🟠 Oracle"]
-    F3["🏢 SQL Server"]
-    F4["❄️ Snowflake"]
-    F5["☁️ AWS"]
-    F6["☁️ Azure"]
-    F7["☁️ GCP"]
+    F1["PostgreSQL"]
+    F2["Oracle"]
+    F3["SQL Server"]
+    F4["Snowflake"]
+    F5["AWS"]
+    F6["Azure"]
+    F7["GCP"]
 
     A --> B
     B -->|HTTPS / TLS 1.3| C
