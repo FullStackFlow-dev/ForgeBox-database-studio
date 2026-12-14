@@ -242,3 +242,5 @@ Complete engineering and operations documentation is maintained in [`docs/`](doc
 - 📧 **Email :** [merphy.softwareengineer@gmail.com](mailto:merphy.softwareengineer@gmail.com)
 
 ---
+
+<sub>© 2026 - Conçu et développé par Merphy - Mademba (@Merph-dev).</sub>
