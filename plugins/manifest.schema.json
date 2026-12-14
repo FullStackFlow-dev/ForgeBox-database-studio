@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ForgeBox Enterprise Plugin Manifest",
+  "type": "object",
+  "required": ["id", "name", "version", "category", "vendor"],
+  "properties": {
+    "id": { "type": "string" },
+    "name": { "type": "string" },
+    "version": { "type": "string" },
+    "category": { "enum": ["Connector", "Governance", "Observability", "AI"] },
+    "vendor": { "type": "string" },
+    "entrypoint": { "type": "string" }
+  }
+}

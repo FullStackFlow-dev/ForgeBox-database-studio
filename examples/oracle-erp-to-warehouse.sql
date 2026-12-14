@@ -1,0 +1,11 @@
+-- ForgeBox Enterprise Example: Multi-Cloud Revenue Analytics
+-- Source: Oracle ERP Core -> Curated PostgreSQL Warehouse
+
+SELECT
+  REGION,
+  PRODUCT_CODE,
+  COUNT(*) AS TRANSACTION_COUNT,
+  SUM(REVENUE_EUR) AS TOTAL_REVENUE_EUR
+FROM ERP.ERP_SALES
+GROUP BY REGION, PRODUCT_CODE
+ORDER BY TOTAL_REVENUE_EUR DESC;

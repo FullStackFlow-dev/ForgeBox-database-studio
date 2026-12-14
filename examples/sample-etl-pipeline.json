@@ -1,0 +1,14 @@
+{
+  "id": "example-erp-sync",
+  "name": "Oracle ERP Sales to PostgreSQL Curated Warehouse",
+  "sourceConnectionId": "cb-oracle-demo",
+  "sourceSql": "SELECT SALE_ID, REGION, PRODUCT_CODE, REVENUE_EUR, SALE_DATE FROM ERP.ERP_SALES;",
+  "transforms": [
+    { "id": "step-1", "kind": "trim", "label": "Normalize text whitespace" },
+    { "id": "step-2", "kind": "deduplicate", "label": "Deduplicate sale records" },
+    { "id": "step-3", "kind": "add_timestamp", "label": "Append ingestion timestamp" }
+  ],
+  "destinationType": "SQL_TABLE",
+  "destinationConnectionId": "cb-pg-analytics",
+  "destinationTarget": "public.erp_sales_curated"
+}

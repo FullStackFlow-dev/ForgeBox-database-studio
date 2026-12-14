@@ -1,0 +1,8 @@
+{
+  "name": "CloudBeaver",
+  "description": "ForgeBox Database Studio - Universal Multicloud Data Engineering & Database Management Platform",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

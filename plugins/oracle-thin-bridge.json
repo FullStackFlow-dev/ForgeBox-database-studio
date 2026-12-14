@@ -1,0 +1,8 @@
+{
+  "id": "forgebox-oracle-thin-bridge",
+  "name": "Oracle Thin Agentless Connector",
+  "version": "26.3.0",
+  "category": "Connector",
+  "vendor": "ForgeBox Enterprise",
+  "entrypoint": "backend/connectors/oracleConnector.ts"
+}
