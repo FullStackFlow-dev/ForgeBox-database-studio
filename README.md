@@ -65,35 +65,66 @@ Native multi-cloud integration and enterprise connector ecosystem:
 
 ForgeBox Enterprise Platform separates presentation, control-plane APIs, multi-engine connectivity, and stateful persistence for deterministic performance and enterprise isolation:
 
-```text
-+-----------------------------------------------------------------------+
-|                                Browser                                |
-|         ForgeBox Studio Web UI (React + TypeScript + Tailwind)        |
-+-----------------------------------+-----------------------------------+
-                                    | HTTPS / TLS 1.3
-                                    v
-+-----------------------------------------------------------------------+
-|                               Frontend                                |
-|      Vite Production Bundle + Nginx Reverse Proxy / K8s Ingress       |
-+-----------------------------------+-----------------------------------+
-                                    | REST / JSON
-                                    v
-+-----------------------------------------------------------------------+
-|                             Backend APIs                              |
-|    FastAPI Control Plane (Python) & TypeScript Studio Runtime (3000)  |
-+-----------------------------------+-----------------------------------+
-                                    | Driver / Pool Layer
-                                    v
-+-----------------------------------------------------------------------+
-|                           Connection Engine                           |
-|   Oracle Thin TCP | PostgreSQL | ETL Runner | AI Copilot | Governance |
-+-----------------------------------+-----------------------------------+
-                                    | Encrypted Transport (SSL / TLS)
-                                    v
-+-----------------------------------------------------------------------+
-|                     Databases & Cloud Platforms                       |
-|   PostgreSQL | Oracle | SQL Server | Snowflake | AWS | Azure | GCP    |
-+-----------------------------------------------------------------------+
+```mermaid
+flowchart TD
+
+    A["🌐 Browser"]
+    B["⚛️ ForgeBox Studio Web UI<br/>React + TypeScript + Tailwind"]
+
+    C["Frontend<br/>Vite Production Bundle<br/>Nginx Reverse Proxy / K8s Ingress"]
+
+    D["Backend APIs<br/>FastAPI Control Plane (Python)<br/>& TypeScript Studio Runtime (3000)"]
+
+    E["Connection Engine"]
+
+    E1["Oracle Thin TCP"]
+    E2["🐘 PostgreSQL"]
+    E3["🔄 ETL Runner"]
+    E4["AI Copilot"]
+    E5["🛡️ Governance"]
+
+    F["☁️ Databases & Cloud Platforms"]
+
+    F1["🐘 PostgreSQL"]
+    F2["🟠 Oracle"]
+    F3["🏢 SQL Server"]
+    F4["❄️ Snowflake"]
+    F5["☁️ AWS"]
+    F6["☁️ Azure"]
+    F7["☁️ GCP"]
+
+    A --> B
+    B -->|HTTPS / TLS 1.3| C
+    C -->|REST / JSON| D
+    D -->|Driver / Pool Layer| E
+
+    E --> E1
+    E --> E2
+    E --> E3
+    E --> E4
+    E --> E5
+
+    E -->|Encrypted Transport SSL / TLS| F
+
+    F --> F1
+    F --> F2
+    F --> F3
+    F --> F4
+    F --> F5
+    F --> F6
+    F --> F7
+
+    classDef client fill:#dbeafe,stroke:#2563eb,color:#000;
+    classDef frontend fill:#e0f2fe,stroke:#0284c7,color:#000;
+    classDef backend fill:#ffedd5,stroke:#ea580c,color:#000;
+    classDef engine fill:#fef3c7,stroke:#d97706,color:#000;
+    classDef cloud fill:#dcfce7,stroke:#16a34a,color:#000;
+
+    class A,B client;
+    class C frontend;
+    class D backend;
+    class E,E1,E2,E3,E4,E5 engine;
+    class F,F1,F2,F3,F4,F5,F6,F7 cloud;
 ```
 
 See [docs/Architecture.md](docs/Architecture.md) for the full technical architecture specification.
@@ -189,3 +220,25 @@ Complete engineering and operations documentation is maintained in [`docs/`](doc
 | **Version 2** | ETL Studio &middot; Automated Job Scheduling |
 | **Version 3** | Enterprise Data Catalog &middot; End-to-End Data Lineage |
 | **Version 4** | Governance &amp; Quality Suite &middot; Enterprise Connector Marketplace |
+
+---
+
+## Contact
+
+- **Portfolio :** [merphy-data-architect.vercel.app](https://merphy-data-architect.vercel.app)
+- **GitHub :** [FullStackFlow-dev](https://github.com/FullStackFlow-dev)
+- **Localisation :** Dakar, Sénégal
+- **Disponibilité :** ouvert aux opportunités en ingénierie de données, bases de données et développement Full-Stack
+
+## 👤 Auteur
+
+**Merphy Mademba** - Ingénieur de données & architecte de bases de données · Dakar, Sénégal 🇸🇳
+
+*Data · Architecture · Analytics - Des fondations solides pour mieux décider.*
+
+- 🌐 [Portfolio](https://merphy-data-architect-kqextfs52-fullstackflow-devs-projects.vercel.app/)
+- **LinkedIn :** [Merph-dev](https://www.linkedin.com/in/merph-dev)
+- **GitHub :** [FullStackFlow-dev](https://github.com/FullStackFlow-dev)
+- 📧 **Email :** [merphy.softwareengineer@gmail.com](mailto:merphy.softwareengineer@gmail.com)
+
+---
