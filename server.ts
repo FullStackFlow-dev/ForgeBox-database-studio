@@ -2,7 +2,6 @@ import express from 'express';
 import http from 'node:http';
 import { createServer as createViteServer } from 'vite';
 import path from 'node:path';
-import bcrypt from 'bcryptjs';
 import { store, DRIVERS } from './backend/core/store.ts';
 import { executeSqlScript, generateTableDDL } from './backend/services/sqlEngine.ts';
 import {
@@ -33,19 +32,13 @@ import type {
 const PORT = 3000;
 const isProduction = process.env.NODE_ENV === 'production';
 
-// Simple in-memory session map keyed by X-CB-Session header or fallback anonymous session
-const sessions = new Map<string, UserProfile>();
-
-function getSessionUser(req: express.Request): UserProfile {
-  const token = req.header('x-cb-session') || '';
-  if (token && sessions.has(token)) {
-    return sessions.get(token)!;
-  }
+// Direct passwordless workspace profile (platform access requires no password)
+function getSessionUser(_req: express.Request): UserProfile {
   return {
-    userId: 'anonymous',
-    displayName: 'Anonymous',
-    isAnonymous: true,
-    teams: ['user'],
+    userId: 'forgebox-admin',
+    displayName: 'ForgeBox Workspace',
+    isAnonymous: false,
+    teams: ['admin', 'data-engineer', 'user'],
     enabled: true,
   };
 }
@@ -81,8 +74,12 @@ async function startServer() {
   app.use(express.json({ limit: '5mb' }));
 
   // Health & Server Config
+  app.get('/health', (_req, res) => {
+    res.json({ status: 'ok', service: 'forgebox-studio', version: store.serverConfig.version });
+  });
+
   app.get('/api/health', (_req, res) => {
-    res.json({ status: 'ok', version: store.serverConfig.version });
+    res.json({ status: 'ok', service: 'forgebox-studio', version: store.serverConfig.version });
   });
 
   app.get('/api/server/config', (req, res) => {
@@ -135,54 +132,14 @@ async function startServer() {
     res.json({ serverConfig: store.serverConfig });
   });
 
-  // Auth endpoints
-  app.post('/api/auth/login', (req, res) => {
-    const { userId, password } = req.body ?? {};
-    if (!userId || !password) {
-      res.status(400).json({ error: 'Username and password are required' });
-      return;
-    }
-    const found = store.users.get(String(userId));
-    if (!found || !found.enabled || !bcrypt.compareSync(String(password), found.passwordHash)) {
-      res.status(401).json({ error: 'Invalid user credentials' });
-      return;
-    }
-    found.lastLogin = new Date().toISOString();
-    const sessionToken = `cb-sess-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    const profile: UserProfile = {
-      userId: found.userId,
-      displayName: found.displayName,
-      isAnonymous: false,
-      teams: found.teams,
-      enabled: found.enabled,
-      lastLogin: found.lastLogin,
-    };
-    sessions.set(sessionToken, profile);
-    res.json({ sessionToken, user: profile });
-  });
-
-  app.post('/api/auth/logout', (req, res) => {
-    const token = req.header('x-cb-session');
-    if (token) sessions.delete(token);
-    res.json({
-      user: {
-        userId: 'anonymous',
-        displayName: 'Anonymous',
-        isAnonymous: true,
-        teams: ['user'],
-        enabled: true,
-      },
-    });
-  });
-
-  // Admin: Users & Teams
+  // Admin: Users & Teams (passwordless workspace directory)
   app.get('/api/admin/users', (req, res) => {
     const user = getSessionUser(req);
     if (!user.teams.includes('admin')) {
       res.status(403).json({ error: 'Admin role required' });
       return;
     }
-    const list: UserProfile[] = Array.from(store.users.values()).map(({ passwordHash: _ph, ...u }) => u);
+    const list: UserProfile[] = Array.from(store.users.values());
     res.json({ users: list, teams: store.teams });
   });
 
@@ -192,26 +149,24 @@ async function startServer() {
       res.status(403).json({ error: 'Admin role required' });
       return;
     }
-    const { userId, displayName, password, teams } = req.body ?? {};
-    if (!userId || !password) {
-      res.status(400).json({ error: 'userId and password are required' });
+    const { userId, displayName, teams } = req.body ?? {};
+    if (!userId) {
+      res.status(400).json({ error: 'userId is required' });
       return;
     }
     if (store.users.has(userId)) {
       res.status(409).json({ error: `User "${userId}" already exists` });
       return;
     }
-    const created = {
+    const created: UserProfile = {
       userId: String(userId),
       displayName: String(displayName || userId),
       isAnonymous: false,
       teams: Array.isArray(teams) && teams.length > 0 ? teams.map(String) : ['user'],
       enabled: true,
-      passwordHash: bcrypt.hashSync(String(password), 8),
     };
     store.users.set(created.userId, created);
-    const { passwordHash: _ph, ...publicUser } = created;
-    res.status(201).json({ user: publicUser });
+    res.status(201).json({ user: created });
   });
 
   // Connections

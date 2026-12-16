@@ -81,19 +81,10 @@ export const api = {
       body: JSON.stringify(patch),
     }),
 
-  login: (userId: string, password: string) =>
-    apiFetch<{ sessionToken: string; user: UserProfile }>('/api/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({ userId, password }),
-    }),
-
-  logout: () =>
-    apiFetch<{ user: UserProfile }>('/api/auth/logout', { method: 'POST' }),
-
   getAdminUsers: () =>
     apiFetch<{ users: UserProfile[]; teams: TeamInfo[] }>('/api/admin/users'),
 
-  createAdminUser: (payload: { userId: string; displayName: string; password: string; teams: string[] }) =>
+  createAdminUser: (payload: { userId: string; displayName: string; teams: string[] }) =>
     apiFetch<{ user: UserProfile }>('/api/admin/users', {
       method: 'POST',
       body: JSON.stringify(payload),

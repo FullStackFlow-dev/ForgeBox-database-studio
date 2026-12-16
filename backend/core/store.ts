@@ -1,4 +1,3 @@
-import bcrypt from 'bcryptjs';
 import type {
   AuditLogEntry,
   ConnectionConfig,
@@ -658,9 +657,7 @@ function createOracleDemoTables(): Map<string, TableData> {
   return map;
 }
 
-export interface StoredUser extends UserProfile {
-  passwordHash: string;
-}
+export type StoredUser = UserProfile;
 
 class ForgeBoxStore {
   startedAt = Date.now();
@@ -738,13 +735,12 @@ class ForgeBoxStore {
   }
 
   private seed() {
-    this.users.set('cbadmin', {
-      userId: 'cbadmin',
-      displayName: 'Platform Admin',
+    this.users.set('forgebox-admin', {
+      userId: 'forgebox-admin',
+      displayName: 'ForgeBox Workspace',
       isAnonymous: false,
       teams: ['admin', 'data-engineer', 'user'],
       enabled: true,
-      passwordHash: bcrypt.hashSync('admin123', 8),
       lastLogin: new Date().toISOString(),
     });
     this.users.set('developer', {
@@ -753,7 +749,6 @@ class ForgeBoxStore {
       isAnonymous: false,
       teams: ['data-engineer', 'user'],
       enabled: true,
-      passwordHash: bcrypt.hashSync('dev123', 8),
     });
 
     const h2Conn: ConnectionConfig = {
@@ -1061,7 +1056,7 @@ class ForgeBoxStore {
 
     // Seed initial audit log
     this.recordAudit({
-      actor: 'cbadmin',
+      actor: 'forgebox-admin',
       category: 'ADMIN',
       action: 'Platform initialized with 3 active data sources',
       target: 'ForgeBox Database Studio',

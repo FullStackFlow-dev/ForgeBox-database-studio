@@ -8,8 +8,6 @@ import {
   FileCode2,
   GitBranch,
   Globe,
-  LogIn,
-  LogOut,
   Moon,
   Network,
   Package,
@@ -37,12 +35,11 @@ import type {
   UserProfile,
 } from '../shared/types';
 import { useI18n } from '../shared/i18n';
-import { api, setStoredSessionToken } from '../services/api/client';
+import { api } from '../services/api/client';
 import { DatabaseNavigator } from '../modules/explorer/DatabaseNavigator';
 import { SqlEditorTab } from '../modules/sql-editor/SqlEditorTab';
 import { TableViewerTab } from '../modules/explorer/TableViewerTab';
 import { ConnectionModal } from '../modules/connections/ConnectionModal';
-import { AuthModal } from '../modules/administration/AuthModal';
 import { AdminModal } from '../modules/administration/AdminModal';
 import { ConnectionsHubView } from '../modules/connections/ConnectionsHubView';
 import { DataModelingView } from '../modules/modeling/DataModelingView';
@@ -103,7 +100,6 @@ export function App() {
   const [darkMode, setDarkMode] = useState(false);
   const [showConnectionModal, setShowConnectionModal] = useState(false);
   const [preselectedDriverId, setPreselectedDriverId] = useState<string | undefined>(undefined);
-  const [showAuthModal, setShowAuthModal] = useState(false);
   const [refreshSignal, setRefreshSignal] = useState(0);
 
   // Resizable & Collapsible Sidebars
@@ -283,12 +279,6 @@ export function App() {
     await api.deleteScript(id);
     const res = await api.getScripts();
     setScripts(res.scripts);
-  }
-
-  async function handleLogout() {
-    const res = await api.logout();
-    setStoredSessionToken('');
-    setActiveUser(res.user);
   }
 
   const isAdmin = Boolean(activeUser?.teams.includes('admin'));
@@ -477,23 +467,12 @@ export function App() {
                   <span>{lang.toUpperCase()}</span>
                 </button>
 
-                {activeUser && !activeUser.isAnonymous ? (
-                  <button
-                    onClick={handleLogout}
-                    title={`${activeUser.displayName} · ${t('auth.sign_out')}`}
-                    className="p-1.5 rounded-md hover:bg-rose-500/15 text-sky-600 hover:text-rose-500 cursor-pointer"
-                  >
-                    <LogOut className="w-3.5 h-3.5" />
-                  </button>
-                ) : (
-                  <button
-                    onClick={() => setShowAuthModal(true)}
-                    title={t('auth.sign_in')}
-                    className="p-1.5 rounded-md hover:bg-slate-500/15 text-sky-600 cursor-pointer"
-                  >
-                    <LogIn className="w-3.5 h-3.5" />
-                  </button>
-                )}
+                <div
+                  title={activeUser?.displayName || 'ForgeBox Workspace'}
+                  className="p-1.5 rounded-md text-sky-600"
+                >
+                  <UserIcon className="w-3.5 h-3.5" />
+                </div>
               </div>
             </>
           ) : (
@@ -582,37 +561,16 @@ export function App() {
                   </span>
                 </button>
 
-                {activeUser && !activeUser.isAnonymous ? (
-                  <div
-                    className={`flex items-center justify-between px-2.5 py-1.5 rounded-md ${
-                      darkMode ? 'bg-slate-800/70' : 'bg-slate-100'
-                    }`}
-                  >
-                    <span className="flex items-center gap-1.5 truncate font-medium">
-                      <UserIcon className="w-3.5 h-3.5 text-sky-600 shrink-0" />
-                      <span className="truncate">{activeUser.displayName}</span>
-                    </span>
-                    <button
-                      onClick={handleLogout}
-                      className="p-1 rounded hover:bg-rose-500/15 text-slate-500 hover:text-rose-500 cursor-pointer shrink-0"
-                      title={t('auth.sign_out')}
-                    >
-                      <LogOut className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    onClick={() => setShowAuthModal(true)}
-                    className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md font-medium cursor-pointer ${
-                      darkMode
-                        ? 'bg-slate-800 hover:bg-slate-700 text-slate-200'
-                        : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
-                    }`}
-                  >
-                    <LogIn className="w-3.5 h-3.5 text-sky-600" />
-                    {t('auth.sign_in')}
-                  </button>
-                )}
+                <div
+                  className={`flex items-center gap-2 px-2.5 py-1.5 rounded-md ${
+                    darkMode ? 'bg-slate-800/70 text-slate-200' : 'bg-slate-100 text-slate-700'
+                  }`}
+                >
+                  <UserIcon className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                  <span className="truncate font-medium">
+                    {activeUser?.displayName || 'ForgeBox Workspace'}
+                  </span>
+                </div>
               </div>
             </>
           )}
@@ -912,7 +870,6 @@ export function App() {
                 isAdmin={isAdmin}
                 embedded
                 onConfigUpdated={(cfg) => setServerConfig(cfg)}
-                onRequestSignIn={() => setShowAuthModal(true)}
               />
             </main>
           )}
@@ -930,14 +887,6 @@ export function App() {
             setPreselectedDriverId(undefined);
           }}
           onCreated={refreshConnections}
-        />
-      )}
-
-      {showAuthModal && (
-        <AuthModal
-          darkMode={darkMode}
-          onClose={() => setShowAuthModal(false)}
-          onAuthenticated={(user) => setActiveUser(user)}
         />
       )}
     </div>

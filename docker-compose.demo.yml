@@ -1,0 +1,125 @@
+# ==============================================================================
+# ForgeBox Enterprise Platform - Public Demo Environment (Backend API Only)
+# Frontend is hosted externally on Vercel; this stack strictly serves the API
+# behind https://api-demo.forgebox.io with PostgreSQL & Redis persistence.
+# Usage: docker compose --env-file .env.demo -f docker-compose.demo.yml up -d
+# ==============================================================================
+
+name: forgebox-demo
+
+x-logging: &demo-logging
+  driver: json-file
+  options:
+    max-size: "15m"
+    max-file: "5"
+    tag: "forgebox-demo-{{.Name}}"
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: forgebox-demo-backend
+    command: >
+      gunicorn app.main:app
+      -k uvicorn.workers.UvicornWorker
+      --bind 0.0.0.0:8000
+      --workers 2
+      --access-logfile -
+      --error-logfile -
+    env_file:
+      - .env.demo
+    environment:
+      APP_ENV: demo
+      PUBLIC_API_URL: https://api-demo.forgebox.io
+      DATABASE_URL: postgresql://${POSTGRES_USER:?POSTGRES_USER must be set}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB must be set}
+      REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set}@redis:6379/0
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.forgebox-demo-api.rule=Host(`api-demo.forgebox.io`)"
+      - "traefik.http.routers.forgebox-demo-api.entrypoints=websecure"
+      - "traefik.http.routers.forgebox-demo-api.tls.certresolver=letsencrypt"
+      - "traefik.http.services.forgebox-demo-api.loadbalancer.server.port=8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - forgebox-demo-network
+    restart: unless-stopped
+    logging: *demo-logging
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 1536M
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+  postgres:
+    image: postgres:17-alpine
+    container_name: forgebox-demo-postgres
+    env_file:
+      - .env.demo
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be set}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be set}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - forgebox-demo-network
+    restart: unless-stopped
+    logging: *demo-logging
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1024M
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:?POSTGRES_USER must be set} -d ${POSTGRES_DB:?POSTGRES_DB must be set}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: forgebox-demo-redis
+    command: >
+      sh -c 'exec redis-server --appendonly yes --requirepass "${REDIS_PASSWORD:?REDIS_PASSWORD must be set}"'
+    env_file:
+      - .env.demo
+    volumes:
+      - redis_data:/data
+    networks:
+      - forgebox-demo-network
+    restart: unless-stopped
+    logging: *demo-logging
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"${REDIS_PASSWORD:?REDIS_PASSWORD must be set}\" redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  forgebox-demo-network:
+    name: forgebox-demo-network
+    driver: bridge

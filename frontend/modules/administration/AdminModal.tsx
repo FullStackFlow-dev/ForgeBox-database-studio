@@ -27,7 +27,6 @@ interface AdminModalProps {
   embedded?: boolean;
   onClose?: () => void;
   onConfigUpdated: (cfg: ServerConfiguration) => void;
-  onRequestSignIn?: () => void;
 }
 
 const DEFAULT_AUTH_PROVIDERS = {
@@ -46,7 +45,6 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   embedded = false,
   onClose,
   onConfigUpdated,
-  onRequestSignIn,
 }) => {
   const { t } = useI18n();
   const [tab, setTab] = useState<'server' | 'security' | 'users' | 'audit' | 'drivers'>('server');
@@ -59,7 +57,6 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [newUserId, setNewUserId] = useState('');
   const [newUserName, setNewUserName] = useState('');
-  const [newPassword, setNewPassword] = useState('');
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
@@ -104,18 +101,16 @@ export const AdminModal: React.FC<AdminModalProps> = ({
 
   async function handleCreateUser(e: React.FormEvent) {
     e.preventDefault();
-    if (!newUserId.trim() || !newPassword.trim()) return;
+    if (!newUserId.trim()) return;
     try {
       const res = await api.createAdminUser({
         userId: newUserId.trim(),
         displayName: newUserName.trim() || newUserId.trim(),
-        password: newPassword,
         teams: ['user'],
       });
       setUsers((prev) => [...prev, res.user]);
       setNewUserId('');
       setNewUserName('');
-      setNewPassword('');
       setMessage({ ok: true, text: `User "${res.user.userId}" created` });
     } catch (err) {
       setMessage({
@@ -193,14 +188,6 @@ export const AdminModal: React.FC<AdminModalProps> = ({
           </p>
         </div>
         <div className="flex items-center gap-2">
-          {!isAdmin && onRequestSignIn && (
-            <button
-              onClick={onRequestSignIn}
-              className="px-3 py-1 rounded bg-sky-600 hover:bg-sky-700 text-white text-xs font-medium cursor-pointer"
-            >
-              {t('admin.sign_in_admin')}
-            </button>
-          )}
           {!embedded && onClose && (
             <button onClick={onClose} className="p-1 rounded hover:bg-slate-500/10 cursor-pointer">
               <X className="w-4 h-4" />
@@ -411,7 +398,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
               {isAdmin && (
                 <form onSubmit={handleCreateUser} className={`p-3.5 rounded-lg border space-y-2.5 ${borderCls}`}>
                   <div className="font-semibold">{t('admin.create_user')}</div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <input
                       placeholder="User ID"
                       value={newUserId}
@@ -422,13 +409,6 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                       placeholder="Display Name"
                       value={newUserName}
                       onChange={(e) => setNewUserName(e.target.value)}
-                      className={inputCls}
-                    />
-                    <input
-                      type="password"
-                      placeholder={t('auth.password')}
-                      value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
                       className={inputCls}
                     />
                   </div>

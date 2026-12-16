@@ -13,7 +13,6 @@ export { DataImportExportView } from '../modules/modeling/DataImportExportView';
 export { EtlStudioView } from '../modules/modeling/EtlStudioView';
 export { AiAssistantView } from '../modules/ai/AiAssistantView';
 export { AdminModal } from '../modules/administration/AdminModal';
-export { AuthModal } from '../modules/administration/AuthModal';
 export { GovernanceSuiteView } from '../modules/administration/GovernanceSuiteView';
 export { MonitoringView } from '../modules/administration/MonitoringView';
 export { MarketplaceView } from '../modules/administration/MarketplaceView';
