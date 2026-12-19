@@ -18,13 +18,25 @@ import {
   runEtlPipeline,
   type ImportFormat,
 } from './backend/services/dataOps.ts';
+import {
+  cloneLakehouseTable,
+  detectPiiColumn,
+  evaluateQualityRule,
+  getSnapshotsForTable,
+  profileDataset,
+} from './backend/services/lakehouseEngine.ts';
+import { buildLineageGraph } from './backend/services/sqlLineage.ts';
 import { runSqlAiAssist, type AiTaskKind } from './backend/ai/aiAssistant.ts';
 import type {
+  AuthMode,
   ConnectionConfig,
   DataCatalogEntry,
+  DataQualityRule,
   EtlPipeline,
   GlossaryTerm,
   MirahSyncJob,
+  RbacPolicy,
+  SQLQueryResult,
   TableData,
   UserProfile,
 } from './frontend/shared/types.ts';
@@ -32,15 +44,82 @@ import type {
 const PORT = 3000;
 const isProduction = process.env.NODE_ENV === 'production';
 
-// Direct passwordless workspace profile (platform access requires no password)
-function getSessionUser(_req: express.Request): UserProfile {
+function getAuthMode(): AuthMode {
+  const raw = (process.env.AUTH_MODE || 'none').toLowerCase();
+  if (raw === 'local' || raw === 'oidc') return raw;
+  return 'none';
+}
+
+function getSessionUser(req: express.Request): UserProfile {
+  const authMode = getAuthMode();
+  const token = String(req.headers['x-forgebox-token'] || req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+  if (token && store.sessions.has(token)) {
+    return store.sessions.get(token)!;
+  }
+
+  // In frictionless demo/dev mode (AUTH_MODE=none), allow switching preview role via header
+  if (authMode === 'none') {
+    const requestedRole = String(req.headers['x-forgebox-role'] || '').trim().toLowerCase();
+    if (requestedRole) {
+      const matched = Array.from(store.users.values()).find((u) => u.teams.includes(requestedRole));
+      if (matched) return matched;
+    }
+    return store.users.get('forgebox-admin')!;
+  }
+
+  // In AUTH_MODE=local or oidc without a valid session token, fallback to least-privilege viewer
   return {
-    userId: 'forgebox-admin',
-    displayName: 'ForgeBox Workspace',
-    isAnonymous: false,
-    teams: ['admin', 'data-engineer', 'user'],
+    userId: 'unauthenticated-viewer',
+    displayName: 'Guest (Sign-in Required)',
+    isAnonymous: true,
+    teams: ['viewer'],
     enabled: true,
   };
+}
+
+function getEffectivePolicy(user: UserProfile): RbacPolicy {
+  for (const roleName of ['admin', 'data-engineer', 'analyst', 'viewer']) {
+    if (user.teams.includes(roleName)) {
+      const pol = store.rbacPolicies.find((p) => p.role === roleName);
+      if (pol) return pol;
+    }
+  }
+  return store.rbacPolicies[store.rbacPolicies.length - 1];
+}
+
+function maskCellValue(colName: string, val: unknown): unknown {
+  if (val === null || val === undefined) return val;
+  const s = String(val);
+  if (/email|mail/i.test(colName) && s.includes('@')) {
+    const [local, domain] = s.split('@');
+    return `${local.slice(0, 1)}***@${domain}`;
+  }
+  return '***MASKED***';
+}
+
+function applyDynamicColumnMasking(results: SQLQueryResult[], canUnmaskPii: boolean): string[] {
+  if (canUnmaskPii) return [];
+  const maskedSet = new Set<string>();
+  for (const res of results) {
+    if (!res.resultSet) continue;
+    const maskedIndices: number[] = [];
+    res.resultSet.columns.forEach((col, idx) => {
+      if (detectPiiColumn(col.name).isPii) {
+        col.masked = true;
+        col.readOnly = true;
+        maskedIndices.push(idx);
+        maskedSet.add(col.name);
+      }
+    });
+    if (maskedIndices.length > 0) {
+      res.resultSet.rows = res.resultSet.rows.map((row) =>
+        row.map((cell, idx) =>
+          maskedIndices.includes(idx) ? maskCellValue(res.resultSet!.columns[idx].name, cell) : cell,
+        ),
+      );
+    }
+  }
+  return Array.from(maskedSet);
 }
 
 function getTablesForConnection(connectionId: string): Map<string, TableData> | null {
@@ -84,10 +163,65 @@ async function startServer() {
 
   app.get('/api/server/config', (req, res) => {
     res.json({
-      serverConfig: store.serverConfig,
+      serverConfig: { ...store.serverConfig, authMode: getAuthMode() },
       activeUser: getSessionUser(req),
       drivers: DRIVERS,
     });
+  });
+
+  // Configurable Identity, RBAC & Session Switching (AUTH_MODE=none|local|oidc)
+  app.get('/api/auth/session', (req, res) => {
+    const authMode = getAuthMode();
+    const activeUser = getSessionUser(req);
+    const availableRoles = Array.from(store.users.values()).map((u) => ({
+      userId: u.userId,
+      displayName: u.displayName,
+      role: u.teams[0] || 'viewer',
+      teams: u.teams,
+    }));
+    res.json({
+      authMode,
+      activeUser,
+      availableRoles,
+      rbacPolicies: store.rbacPolicies,
+    });
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    const authMode = getAuthMode();
+    const { userId, role } = req.body ?? {};
+    const targetUser =
+      (userId && store.users.get(String(userId))) ||
+      (role && Array.from(store.users.values()).find((u) => u.teams.includes(String(role)))) ||
+      store.users.get('forgebox-admin')!;
+    const token = `fb-sess-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    store.sessions.set(token, { ...targetUser, lastLogin: new Date().toISOString() });
+    store.recordAudit({
+      actor: targetUser.userId,
+      role: targetUser.teams[0],
+      category: 'ADMIN',
+      action: `Authenticated session (AUTH_MODE=${authMode})`,
+      target: 'Auth Broker',
+      status: 'SUCCESS',
+    });
+    res.json({ authMode, token, activeUser: targetUser });
+  });
+
+  app.post('/api/auth/rbac', (req, res) => {
+    const user = getSessionUser(req);
+    if (!getEffectivePolicy(user).canManageAdmin) {
+      res.status(403).json({ error: 'Admin permission required to update RBAC policies' });
+      return;
+    }
+    const { policy } = req.body ?? {};
+    if (!policy?.role) {
+      res.status(400).json({ error: 'policy.role is required' });
+      return;
+    }
+    const idx = store.rbacPolicies.findIndex((p) => p.role === policy.role);
+    if (idx >= 0) store.rbacPolicies[idx] = { ...store.rbacPolicies[idx], ...policy };
+    else store.rbacPolicies.push(policy);
+    res.json({ rbacPolicies: store.rbacPolicies });
   });
 
   app.patch('/api/server/config', (req, res) => {
@@ -435,7 +569,22 @@ async function startServer() {
     });
   });
 
-  // SQL Execution & Grid Editing
+  // Compute Warehouses (Snowflake-style isolated compute profiles)
+  app.get('/api/compute/warehouses', (_req, res) => {
+    res.json({ warehouses: Array.from(store.warehouses.values()) });
+  });
+
+  app.post('/api/compute/warehouses/:id/toggle', (req, res) => {
+    const wh = store.warehouses.get(req.params.id);
+    if (!wh) {
+      res.status(404).json({ error: 'Compute warehouse not found' });
+      return;
+    }
+    wh.status = wh.status === 'RUNNING' ? 'SUSPENDED' : 'RUNNING';
+    res.json({ warehouse: wh });
+  });
+
+  // SQL Execution, Cancellation & Grid Editing
   async function runConnectionSql(connectionId: string, sql: string, limit?: number) {
     const conn = store.connections.get(connectionId);
     if (!conn) throw new Error('Connection not found');
@@ -448,40 +597,127 @@ async function startServer() {
     return executeSqlScript(tables, conn.defaultSchema, sql, maxRows);
   }
 
+  app.post('/api/sql/cancel', (req, res) => {
+    const { executionId } = req.body ?? {};
+    const id = String(executionId || '');
+    const exec = store.activeExecutions.get(id);
+    if (exec) {
+      exec.cancelled = true;
+      res.json({ cancelled: true, executionId: id });
+      return;
+    }
+    res.json({ cancelled: false, executionId: id });
+  });
+
   app.post('/api/sql/execute', async (req, res) => {
-    const { connectionId, sql, limit } = req.body ?? {};
+    const { connectionId, sql, limit, warehouseId, executionId } = req.body ?? {};
+    const user = getSessionUser(req);
+    const policy = getEffectivePolicy(user);
     const conn = store.connections.get(String(connectionId));
     if (!conn) {
       res.status(404).json({ error: 'Connection not found' });
       return;
     }
+
+    if (
+      !policy.allowedConnections.includes('*') &&
+      !policy.allowedConnections.includes(conn.id)
+    ) {
+      res.status(403).json({
+        error: `RBAC denied: role "${user.teams[0]}" cannot access connection "${conn.name}"`,
+      });
+      return;
+    }
+
     const queryText = String(sql || '');
-    const result = await runConnectionSql(conn.id, queryText, limit);
-    const totalRows = result.results.reduce(
-      (sum, r) => sum + (r.resultSet?.totalRows ?? r.updateRowCount ?? 0),
-      0,
-    );
-    store.sqlHistory.unshift({
-      id: `hist-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      connectionId: conn.id,
-      connectionName: conn.name,
-      sql: queryText,
-      executedAt: new Date().toISOString(),
-      durationMs: result.duration,
-      rowCount: totalRows,
-      favorite: false,
-      error: result.error,
-    });
-    if (store.sqlHistory.length > 80) store.sqlHistory.length = 80;
-    store.recordAudit({
-      actor: getSessionUser(req).userId,
-      category: 'QUERY',
-      action: queryText.replace(/\s+/g, ' ').slice(0, 72),
-      target: conn.name,
-      status: result.error ? 'ERROR' : 'SUCCESS',
-      durationMs: result.duration,
-    });
-    res.json(result);
+    if (
+      !policy.canExecuteWrite &&
+      /\b(INSERT|UPDATE|DELETE|DROP|CREATE|ALTER|TRUNCATE)\b/i.test(queryText)
+    ) {
+      res.status(403).json({
+        error: `RBAC denied: role "${user.teams[0]}" is read-only and cannot execute write/DDL SQL`,
+      });
+      return;
+    }
+
+    const warehouse =
+      (warehouseId && store.warehouses.get(String(warehouseId))) ||
+      store.warehouses.get('wh-analytics-xs')!;
+    if (warehouse.status === 'SUSPENDED') {
+      warehouse.status = 'RUNNING'; // Auto-resume on query arrival
+    }
+
+    const execId = String(executionId || `exec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+    const execTracker = { cancelled: false, warehouseId: warehouse.id, startedAt: Date.now() };
+    store.activeExecutions.set(execId, execTracker);
+    warehouse.runningQueries += 1;
+
+    try {
+      const effectiveLimit = Math.min(Number(limit || warehouse.maxRows), warehouse.maxRows);
+      const result = await runConnectionSql(conn.id, queryText, effectiveLimit);
+      const maskedColumns = applyDynamicColumnMasking(result.results, policy.canUnmaskPii);
+      const tables = getTablesForConnection(conn.id) ?? new Map();
+      const explainNodes = buildExplainPlan(tables, conn.defaultSchema, queryText);
+      const totalRows = result.results.reduce(
+        (sum, r) => sum + (r.resultSet?.totalRows ?? r.updateRowCount ?? 0),
+        0,
+      );
+      const bytesScanned = Math.max(
+        256,
+        totalRows * 144 + queryText.length * 4,
+      );
+
+      const wasCancelled = execTracker.cancelled;
+      const status: 'SUCCESS' | 'ERROR' | 'CANCELLED' = wasCancelled
+        ? 'CANCELLED'
+        : result.error
+          ? 'ERROR'
+          : 'SUCCESS';
+
+      store.sqlHistory.unshift({
+        id: `hist-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        connectionId: conn.id,
+        connectionName: conn.name,
+        sql: queryText,
+        executedAt: new Date().toISOString(),
+        durationMs: result.duration,
+        rowCount: totalRows,
+        bytesScanned,
+        status,
+        warehouseId: warehouse.id,
+        warehouseName: `${warehouse.name} (${warehouse.size})`,
+        explainNodes,
+        favorite: false,
+        error: wasCancelled ? 'Query cancelled by user' : result.error,
+      });
+      if (store.sqlHistory.length > 80) store.sqlHistory.length = 80;
+
+      store.recordAudit({
+        actor: user.userId,
+        role: user.teams[0],
+        category: 'QUERY',
+        action: queryText.replace(/\s+/g, ' ').slice(0, 72),
+        target: conn.name,
+        source: warehouse.name,
+        maskedColumns: maskedColumns.length > 0 ? maskedColumns : undefined,
+        status: status === 'SUCCESS' ? 'SUCCESS' : 'ERROR',
+        durationMs: result.duration,
+      });
+
+      res.json({
+        ...result,
+        executionId: execId,
+        cancelled: wasCancelled,
+        warehouseId: warehouse.id,
+        warehouseName: `${warehouse.name} (${warehouse.size})`,
+        bytesScanned,
+        maskedColumns,
+        explainNodes,
+      });
+    } finally {
+      warehouse.runningQueries = Math.max(0, warehouse.runningQueries - 1);
+      store.activeExecutions.delete(execId);
+    }
   });
 
   app.post('/api/sql/explain', (req, res) => {
@@ -859,7 +1095,7 @@ async function startServer() {
     res.json({ ok: true, tableName: outName, ...result });
   });
 
-  // ETL Studio
+  // ETL Studio (DAG Workflows + Delta/Iceberg Materialization)
   app.get('/api/etl/pipelines', (_req, res) => {
     res.json({ pipelines: Array.from(store.etlPipelines.values()) });
   });
@@ -880,6 +1116,10 @@ async function startServer() {
       destinationType: p.destinationType || 'SQL_TABLE',
       destinationConnectionId: p.destinationConnectionId ? String(p.destinationConnectionId) : undefined,
       destinationTarget: String(p.destinationTarget),
+      triggerType: p.triggerType === 'cron' ? 'cron' : 'manual',
+      scheduleCron: p.scheduleCron ? String(p.scheduleCron) : '0 */6 * * *',
+      maxRetries: typeof p.maxRetries === 'number' ? p.maxRetries : 1,
+      tasks: Array.isArray(p.tasks) ? p.tasks : undefined,
     };
     store.etlPipelines.set(saved.id, saved);
     res.json({ pipeline: saved });
@@ -905,16 +1145,20 @@ async function startServer() {
       store.connectionTables,
       store.connections,
       store.mirahTargets,
+      store.lakehouseSnapshots,
     );
     const durationMs = Math.max(1, Math.round(performance.now() - start));
     pipeline.lastRunAt = new Date().toISOString();
     pipeline.lastStatus = outcome.ok ? 'SUCCESS' : 'ERROR';
     pipeline.lastRowsProcessed = outcome.rowsProcessed;
     pipeline.lastMessage = outcome.message;
+    pipeline.structuredLogs = outcome.structuredLogs;
+    pipeline.schemaEvolutionPreview = outcome.schemaEvolutionPreview;
     store.recordAudit({
       actor: getSessionUser(req).userId,
+      role: getSessionUser(req).teams[0],
       category: 'ETL',
-      action: `ETL Run: ${pipeline.name}`,
+      action: `ETL DAG Run: ${pipeline.name}`,
       target: pipeline.destinationTarget,
       status: outcome.ok ? 'SUCCESS' : 'ERROR',
       durationMs,
@@ -927,7 +1171,142 @@ async function startServer() {
     res.json({ deleted: true });
   });
 
-  // Enterprise Governance, Catalog, Lineage & Quality
+  // Lakehouse Open Table Formats (Delta Lake & Apache Iceberg Time Travel + Zero-Copy Clone)
+  app.get('/api/lakehouse/tables', (_req, res) => {
+    const tables: Array<{
+      connectionId: string;
+      connectionName: string;
+      schema: string;
+      tableName: string;
+      format: string;
+      version: number;
+      rowCount: number;
+      snapshotCount: number;
+    }> = [];
+    for (const conn of store.connections.values()) {
+      const tblMap = getTablesForConnection(conn.id);
+      if (!tblMap) continue;
+      for (const tbl of tblMap.values()) {
+        const snaps = getSnapshotsForTable(
+          store.lakehouseSnapshots,
+          conn.id,
+          tbl.schema,
+          tbl.name,
+          tbl,
+        );
+        tables.push({
+          connectionId: conn.id,
+          connectionName: conn.name,
+          schema: tbl.schema,
+          tableName: tbl.name,
+          format: tbl.format ?? 'STANDARD',
+          version: tbl.version ?? snaps.length,
+          rowCount: tbl.rows.length,
+          snapshotCount: snaps.length,
+        });
+      }
+    }
+    res.json({ tables });
+  });
+
+  app.get('/api/lakehouse/snapshots/:connectionId/:schema/:table', (req, res) => {
+    const conn = store.connections.get(req.params.connectionId);
+    if (!conn) {
+      res.status(404).json({ error: 'Connection not found' });
+      return;
+    }
+    const tables = getTablesForConnection(conn.id);
+    const tbl = tables?.get(`${req.params.schema}.${req.params.table}`.toLowerCase());
+    if (!tbl) {
+      res.status(404).json({ error: 'Table not found' });
+      return;
+    }
+    const snapshots = getSnapshotsForTable(
+      store.lakehouseSnapshots,
+      conn.id,
+      tbl.schema,
+      tbl.name,
+      tbl,
+    );
+    res.json({
+      format: tbl.format ?? 'DELTA_LAKE',
+      currentVersion: tbl.version ?? snapshots.length,
+      snapshots,
+    });
+  });
+
+  app.post('/api/lakehouse/time-travel', (req, res) => {
+    const { connectionId, schema, tableName, version } = req.body ?? {};
+    const conn = store.connections.get(String(connectionId));
+    if (!conn) {
+      res.status(404).json({ error: 'Connection not found' });
+      return;
+    }
+    const tables = getTablesForConnection(conn.id);
+    const tbl = tables?.get(`${schema}.${tableName}`.toLowerCase());
+    if (!tbl) {
+      res.status(404).json({ error: 'Table not found' });
+      return;
+    }
+    const snaps = getSnapshotsForTable(store.lakehouseSnapshots, conn.id, tbl.schema, tbl.name, tbl);
+    const snap = snaps.find((s) => s.version === Number(version));
+    if (!snap) {
+      res.status(404).json({ error: `Snapshot v${version} not found` });
+      return;
+    }
+    res.json({
+      version: snap.version,
+      timestamp: snap.timestamp,
+      format: snap.format,
+      columns: tbl.columns,
+      rows: snap.rows ?? [],
+      summary: snap.summary,
+    });
+  });
+
+  app.post('/api/lakehouse/clone', (req, res) => {
+    try {
+      const {
+        connectionId,
+        sourceSchema,
+        sourceTable,
+        targetSchema,
+        targetTable,
+        asOfVersion,
+        targetFormat,
+      } = req.body ?? {};
+      const conn = store.connections.get(String(connectionId));
+      if (!conn) {
+        res.status(404).json({ error: 'Connection not found' });
+        return;
+      }
+      const tables = getTablesForConnection(conn.id)!;
+      const cloned = cloneLakehouseTable(
+        tables,
+        store.lakehouseSnapshots,
+        conn.id,
+        String(sourceSchema || conn.defaultSchema),
+        String(sourceTable),
+        String(targetSchema || sourceSchema || conn.defaultSchema),
+        String(targetTable),
+        typeof asOfVersion === 'number' ? asOfVersion : undefined,
+        targetFormat,
+      );
+      store.recordAudit({
+        actor: getSessionUser(req).userId,
+        role: getSessionUser(req).teams[0],
+        category: 'LAKEHOUSE',
+        action: `Zero-copy CLONE ${sourceSchema}.${sourceTable} → ${cloned.schema}.${cloned.name}`,
+        target: `${cloned.schema}.${cloned.name}`,
+        status: 'SUCCESS',
+      });
+      res.status(201).json({ ok: true, table: cloned });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Clone failed' });
+    }
+  });
+
+  // Enterprise Governance, Unity Catalog Profiling, AST Lineage & Data Quality Rules
   app.get('/api/governance/overview', (_req, res) => {
     const catalog: DataCatalogEntry[] = [];
     for (const conn of store.connections.values()) {
@@ -936,18 +1315,24 @@ async function startServer() {
       for (const tbl of tblMap.values()) {
         const id = `${conn.id}:${tbl.schema}.${tbl.name}`;
         const ov = store.catalogOverrides.get(id);
-        const hasPiiCol = tbl.columns.some((c) => /email|first_name|last_name|phone/i.test(c.name));
+        const colTags = Array.from(
+          new Set(tbl.columns.flatMap((c) => detectPiiColumn(c.name).tags)),
+        );
+        const hasPiiCol = tbl.columns.some((c) => detectPiiColumn(c.name).isPii);
         catalog.push({
           id,
           connectionId: conn.id,
           connectionName: conn.name,
           schema: tbl.schema,
           tableName: tbl.name,
+          format: tbl.format ?? 'STANDARD',
           classification: ov?.classification || (hasPiiCol ? 'Restricted (PII)' : 'Internal'),
           owner: ov?.owner || 'Data Engineering',
           domain: ov?.domain || (tbl.schema === 'ERP' ? 'Finance & ERP' : 'Core Operations'),
           glossaryTerm: ov?.glossaryTerm || (hasPiiCol ? 'Customer PII' : 'Operational Ledger'),
           description: ov?.description || tbl.description || `${tbl.schema}.${tbl.name} dataset`,
+          tags: colTags,
+          columnsSummary: tbl.columns.map((c) => c.name),
           rowCount: tbl.rows.length,
           columnCount: tbl.columns.length,
         });
@@ -958,6 +1343,32 @@ async function startServer() {
       glossary: Array.from(store.glossaryTerms.values()),
       pipelines: Array.from(store.etlPipelines.values()),
     });
+  });
+
+  app.get('/api/governance/profile/:connectionId/:schema/:table', (req, res) => {
+    const conn = store.connections.get(req.params.connectionId);
+    if (!conn) {
+      res.status(404).json({ error: 'Connection not found' });
+      return;
+    }
+    const tables = getTablesForConnection(conn.id);
+    const tbl = tables?.get(`${req.params.schema}.${req.params.table}`.toLowerCase());
+    if (!tbl) {
+      res.status(404).json({ error: 'Table not found' });
+      return;
+    }
+    res.json(profileDataset(conn.id, tbl));
+  });
+
+  app.get('/api/governance/lineage', (_req, res) => {
+    const connNames = new Map(Array.from(store.connections.values()).map((c) => [c.id, c.name]));
+    const graph = buildLineageGraph(
+      Array.from(store.etlPipelines.values()),
+      Array.from(store.scripts.values()),
+      connNames,
+      store.connectionTables,
+    );
+    res.json(graph);
   });
 
   app.post('/api/governance/catalog', (req, res) => {
@@ -1005,6 +1416,68 @@ async function startServer() {
     res.json({ reports });
   });
 
+  app.get('/api/governance/rules', (_req, res) => {
+    res.json({
+      rules: Array.from(store.qualityRules.values()),
+      history: store.qualityHistory,
+    });
+  });
+
+  app.post('/api/governance/rules', (req, res) => {
+    const body = req.body ?? {};
+    if (!body.name || !body.connectionId || !body.tableName || !body.ruleKind) {
+      res.status(400).json({ error: 'name, connectionId, tableName, and ruleKind are required' });
+      return;
+    }
+    const id = String(body.id || `dq-rule-${Date.now()}`);
+    const rule: DataQualityRule = {
+      id,
+      name: String(body.name),
+      connectionId: String(body.connectionId),
+      schema: String(body.schema || 'public'),
+      tableName: String(body.tableName),
+      columnName: body.columnName ? String(body.columnName) : undefined,
+      ruleKind: body.ruleKind,
+      config: body.config || {},
+      severity: body.severity === 'WARNING' ? 'WARNING' : 'CRITICAL',
+      enabled: body.enabled !== false,
+    };
+    store.qualityRules.set(id, rule);
+    const tblMap = getTablesForConnection(rule.connectionId);
+    const tbl = tblMap?.get(`${rule.schema}.${rule.tableName}`.toLowerCase());
+    const runItem = evaluateQualityRule(rule, tbl);
+    store.qualityHistory.unshift(runItem);
+    if (store.qualityHistory.length > 60) store.qualityHistory.length = 60;
+    res.status(201).json({ rule, runItem });
+  });
+
+  app.post('/api/governance/rules/:id/run', (req, res) => {
+    const rule = store.qualityRules.get(req.params.id);
+    if (!rule) {
+      res.status(404).json({ error: 'Quality rule not found' });
+      return;
+    }
+    const tblMap = getTablesForConnection(rule.connectionId);
+    const tbl = tblMap?.get(`${rule.schema}.${rule.tableName}`.toLowerCase());
+    const runItem = evaluateQualityRule(rule, tbl);
+    store.qualityHistory.unshift(runItem);
+    if (store.qualityHistory.length > 60) store.qualityHistory.length = 60;
+    store.recordAudit({
+      actor: getSessionUser(req).userId,
+      role: getSessionUser(req).teams[0],
+      category: 'GOVERNANCE',
+      action: `Quality Check (${rule.ruleKind}): ${rule.name}`,
+      target: `${rule.schema}.${rule.tableName}`,
+      status: runItem.status === 'PASS' ? 'SUCCESS' : 'ERROR',
+    });
+    res.json({ rule, runItem });
+  });
+
+  app.delete('/api/governance/rules/:id', (req, res) => {
+    store.qualityRules.delete(req.params.id);
+    res.json({ deleted: true });
+  });
+
   // Monitoring & Audit Logs
   app.get('/api/monitoring/snapshot', (_req, res) => {
     const activeConnections = Array.from(store.connections.values()).filter((c) => c.connected).length;
@@ -1050,17 +1523,19 @@ async function startServer() {
     res.json({ extension: ext });
   });
 
-  // Server-side Gemini AI Assistant
+  // Server-side Gemini AI Assistant (Data-Native Copilot)
   app.post('/api/ai/assist', async (req, res) => {
     try {
-      const { task, prompt, dialect, connectionId } = req.body ?? {};
+      const { task, prompt, dialect, sourceDialect, connectionId } = req.body ?? {};
       if (!prompt || !task) {
         res.status(400).json({ error: 'task and prompt are required' });
         return;
       }
       let schemaSummary = '';
+      let explainSummary = '';
       if (connectionId && store.connections.has(String(connectionId))) {
-        const tables = getTablesForConnection(String(connectionId));
+        const conn = store.connections.get(String(connectionId))!;
+        const tables = getTablesForConnection(conn.id);
         if (tables) {
           schemaSummary = Array.from(tables.values())
             .map(
@@ -1070,13 +1545,21 @@ async function startServer() {
                   .join(', ')})`,
             )
             .join('\n');
+          if (task === 'analyze_explain_plan' || task === 'optimize_sql') {
+            const nodes = buildExplainPlan(tables, conn.defaultSchema, String(prompt));
+            explainSummary = nodes
+              .map((n) => `${n.id}: ${n.operation} on ${n.objectName} (cost=${n.cost}, rows=${n.estimatedRows}) - ${n.detail}`)
+              .join('\n');
+          }
         }
       }
       const result = await runSqlAiAssist({
         task: task as AiTaskKind,
         prompt: String(prompt),
         dialect: dialect ? String(dialect) : undefined,
+        sourceDialect: sourceDialect ? String(sourceDialect) : undefined,
         schemaSummary,
+        explainSummary,
       });
       res.json(result);
     } catch (err) {

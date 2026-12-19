@@ -31,28 +31,28 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
   onClose,
   onCreated,
 }) => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const defaultDrv =
     (initialDriverId ? drivers.find((d) => d.id === initialDriverId) : undefined) || drivers[0];
 
   const [categoryFilter, setCategoryFilter] = useState<'ALL' | DriverCategory>('ALL');
   const [driverSearch, setDriverSearch] = useState('');
   const [selectedDriver, setSelectedDriver] = useState<DriverInfo>(defaultDrv);
-  const [name, setName] = useState(`${defaultDrv?.name || 'Database'} Connection`);
+  const [name, setName] = useState('');
   const [oracleMode, setOracleMode] = useState<'oracle-thin' | 'in-memory'>('oracle-thin');
-  const [host, setHost] = useState('localhost');
-  const [port, setPort] = useState(defaultDrv?.defaultPort || '');
-  const [instanceName, setInstanceName] = useState('primary-instance');
-  const [databaseName, setDatabaseName] = useState(defaultDrv?.defaultDatabase || 'postgres');
-  const [serviceName, setServiceName] = useState('ORCL');
-  const [user, setUser] = useState(defaultDrv?.defaultUser || 'sa');
+  const [host, setHost] = useState('');
+  const [port, setPort] = useState('');
+  const [instanceName, setInstanceName] = useState('');
+  const [databaseName, setDatabaseName] = useState('');
+  const [serviceName, setServiceName] = useState('');
+  const [user, setUser] = useState('');
   const [password, setPassword] = useState('');
   const [sslMode, setSslMode] = useState<'disable' | 'require' | 'verify-ca' | 'verify-full'>(
     defaultDrv?.supportsSsl ? 'require' : 'disable',
   );
   const [tlsEnabled, setTlsEnabled] = useState(Boolean(defaultDrv?.supportsSsl));
   const [profile, setProfile] = useState<'Production' | 'Staging' | 'Development' | 'Analytics'>('Development');
-  const [groupName, setGroupName] = useState('Core Databases');
+  const [groupName, setGroupName] = useState('');
   const [favorite, setFavorite] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [saving, setSaving] = useState(false);
@@ -81,24 +81,20 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
 
   function pickDriver(d: DriverInfo) {
     setSelectedDriver(d);
-    setName(`${d.name} Connection`);
-    setPort(d.defaultPort || '');
-    setDatabaseName(d.defaultDatabase || 'default');
-    setUser(d.defaultUser || 'sa');
     setTlsEnabled(Boolean(d.supportsSsl));
     setSslMode(d.supportsSsl ? 'require' : 'disable');
-    setGroupName(
-      d.category === 'Cloud'
-        ? 'Cloud & Platforms'
-        : d.category === 'Data Platform' || d.category === 'Big Data'
-          ? 'Data Platforms'
-          : d.category === 'NoSQL'
-            ? 'NoSQL Clusters'
-            : d.category === 'File'
-              ? 'File Sources'
-              : 'Core Databases',
-    );
     setTestResult(null);
+  }
+
+  function applyDriverDefaults() {
+    const d = selectedDriver;
+    if (!name.trim()) setName(`${d.name} ${profile}`);
+    if (!host.trim()) setHost(d.embedded ? 'localhost' : 'db.internal');
+    if (!port.trim() && d.defaultPort) setPort(d.defaultPort);
+    if (!databaseName.trim() && d.defaultDatabase) setDatabaseName(d.defaultDatabase);
+    if (isOracle && !serviceName.trim()) setServiceName(d.defaultDatabase || 'ORCL');
+    if (!user.trim() && d.defaultUser) setUser(d.defaultUser);
+    if (!groupName.trim()) setGroupName(d.category);
   }
 
   async function handleTest() {
@@ -314,10 +310,37 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
           )}
 
           {/* Connection Parameters */}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+            <span>
+              {lang === 'fr'
+                ? 'Renseignez les paramètres cibles de votre instance ou utilisez les valeurs indicatives du pilote.'
+                : 'Enter your target instance parameters or apply the driver defaults explicitly.'}
+            </span>
+            <button
+              type="button"
+              onClick={applyDriverDefaults}
+              className={`px-2.5 py-1 rounded border text-[11px] font-medium cursor-pointer ${
+                darkMode ? 'border-slate-700 hover:bg-slate-800 text-sky-400' : 'border-slate-300 hover:bg-slate-50 text-sky-700'
+              }`}
+            >
+              {lang === 'fr' ? 'Pré-remplir valeurs pilote' : 'Fill driver defaults'}
+            </button>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
             <label className="space-y-1 sm:col-span-2">
               <span className="font-medium text-slate-500">{t('conn.name')}</span>
-              <input required value={name} onChange={(e) => setName(e.target.value)} className={inputCls} />
+              <input
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder={
+                  lang === 'fr'
+                    ? `Nom de la connexion (ex. : ${selectedDriver.name} Prod)`
+                    : `Connection name (e.g. ${selectedDriver.name} Prod)`
+                }
+                className={inputCls}
+              />
             </label>
             <label className="space-y-1">
               <span className="font-medium text-slate-500">{t('conn.profile')}</span>
@@ -335,14 +358,25 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
 
             <label className="space-y-1">
               <span className="font-medium text-slate-500">{t('conn.host')}</span>
-              <input value={host} onChange={(e) => setHost(e.target.value)} className={inputCls} />
+              <input
+                value={host}
+                onChange={(e) => setHost(e.target.value)}
+                placeholder={
+                  selectedDriver.embedded
+                    ? 'localhost'
+                    : lang === 'fr'
+                      ? 'Hôte ou endpoint (ex. : db.domaine.internal)'
+                      : 'Host or endpoint (e.g. db.domain.internal)'
+                }
+                className={inputCls}
+              />
             </label>
             <label className="space-y-1">
               <span className="font-medium text-slate-500">{t('conn.port')}</span>
               <input
                 value={port}
                 onChange={(e) => setPort(e.target.value)}
-                placeholder={selectedDriver.embedded ? 'Embedded' : '5432'}
+                placeholder={selectedDriver.embedded ? 'Embedded' : selectedDriver.defaultPort || '5432'}
                 className={inputCls}
               />
             </label>
@@ -351,6 +385,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
               <input
                 value={instanceName}
                 onChange={(e) => setInstanceName(e.target.value)}
+                placeholder={lang === 'fr' ? 'Nom d’instance (optionnel)' : 'Instance name (optional)'}
                 className={inputCls}
               />
             </label>
@@ -361,7 +396,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
                 <input
                   value={serviceName}
                   onChange={(e) => setServiceName(e.target.value)}
-                  placeholder="ORCL / XEPDB1"
+                  placeholder="Service Name / SID (ex. : ORCLPDB1)"
                   className={inputCls}
                 />
               </label>
@@ -371,13 +406,27 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
                 <input
                   value={databaseName}
                   onChange={(e) => setDatabaseName(e.target.value)}
+                  placeholder={
+                    selectedDriver.defaultDatabase
+                      ? `ex. : ${selectedDriver.defaultDatabase}`
+                      : 'ex. : analytics_prod'
+                  }
                   className={inputCls}
                 />
               </label>
             )}
             <label className="space-y-1">
               <span className="font-medium text-slate-500">{t('conn.user')}</span>
-              <input value={user} onChange={(e) => setUser(e.target.value)} className={inputCls} />
+              <input
+                value={user}
+                onChange={(e) => setUser(e.target.value)}
+                placeholder={
+                  selectedDriver.defaultUser
+                    ? `ex. : ${selectedDriver.defaultUser}`
+                    : 'ex. : data_engineer'
+                }
+                className={inputCls}
+              />
             </label>
             <label className="space-y-1">
               <span className="font-medium text-slate-500">{t('conn.password')}</span>
@@ -395,6 +444,11 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
               <input
                 value={groupName}
                 onChange={(e) => setGroupName(e.target.value)}
+                placeholder={
+                  lang === 'fr'
+                    ? `Dossier / Groupe (ex. : ${selectedDriver.category})`
+                    : `Folder / Group (e.g. ${selectedDriver.category})`
+                }
                 className={inputCls}
               />
             </label>

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img" aria-label="Tableau">
+  <path d="M12 3.5V8.5M9.5 6H14.5" stroke="#E97627" stroke-width="2.1" stroke-linecap="round"/>
+  <path d="M12 15.5V20.5M9.5 18H14.5" stroke="#2563EB" stroke-width="2.1" stroke-linecap="round"/>
+  <path d="M6 9.5V14.5M3.5 12H8.5" stroke="#E11D48" stroke-width="2.1" stroke-linecap="round"/>
+  <path d="M18 9.5V14.5M15.5 12H20.5" stroke="#0EA5E9" stroke-width="2.1" stroke-linecap="round"/>
+  <circle cx="12" cy="12" r="1.4" fill="#64748B"/>
+</svg>

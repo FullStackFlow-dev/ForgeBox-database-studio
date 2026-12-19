@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img" aria-label="ServiceNow">
+  <path d="M6.3 17.8C4.3 16 3.3 13.4 4 10.6C4.9 7.2 8.2 4.8 12 4.8C15.8 4.8 19.1 7.2 20 10.6C20.7 13.4 19.7 16 17.7 17.8" fill="none" stroke="#62D84E" stroke-width="2.8" stroke-linecap="round"/>
+  <circle cx="12" cy="13.2" r="2.4" fill="#1E293B"/>
+  <circle cx="12" cy="13.2" r="1.2" fill="#62D84E"/>
+</svg>

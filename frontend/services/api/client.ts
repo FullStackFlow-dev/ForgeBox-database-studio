@@ -1,31 +1,42 @@
 import type {
+  AiTaskKind,
+  AuthSessionState,
   ColumnDefinition,
+  ComputeWarehouse,
   ConnectionConfig,
   DataCatalogEntry,
   DataQualityReport,
+  DataQualityRule,
   DatabasePrincipal,
   DatabaseRoutineObject,
+  DatasetProfileResponse,
   DriverInfo,
   EtlPipeline,
   EtlTransformStep,
   ExplainPlanNode,
   GlossaryTerm,
+  LakehouseSnapshot,
+  LineageGraphResponse,
   MarketplaceExtension,
   MirahPushLog,
   MirahSyncJob,
   MirahTargetConfig,
   MonitoringSnapshot,
+  QualityRunHistoryItem,
+  RbacPolicy,
   SavedScript,
   ServerConfiguration,
   SQLExecuteInfo,
   SqlHistoryEntry,
   SQLResultColumn,
   TableDetailsResponse,
+  TableFormat,
   TeamInfo,
   UserProfile,
 } from '../../shared/types';
 
-const SESSION_KEY = 'cb_session_token';
+const SESSION_KEY = 'fb_session_token';
+const ROLE_PREVIEW_KEY = 'fb_active_role';
 
 export function getStoredSessionToken(): string {
   return localStorage.getItem(SESSION_KEY) || '';
@@ -39,20 +50,31 @@ export function setStoredSessionToken(token: string) {
   }
 }
 
+export function getStoredRolePreview(): string {
+  return localStorage.getItem(ROLE_PREVIEW_KEY) || 'admin';
+}
+
+export function setStoredRolePreview(role: string) {
+  localStorage.setItem(ROLE_PREVIEW_KEY, role);
+}
+
+const API_BASE_URL = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+
 async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
   const token = getStoredSessionToken();
+  const previewRole = getStoredRolePreview();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    ...(token ? { 'x-forgebox-token': token } : {}),
+    ...(previewRole ? { 'x-forgebox-role': previewRole } : {}),
     ...(options.headers as Record<string, string> | undefined),
   };
-  if (token) {
-    headers['x-cb-session'] = token;
-  }
 
-  const res = await fetch(url, { ...options, headers });
+  const targetUrl = url.startsWith('http') ? url : `${API_BASE_URL}${url}`;
+  const res = await fetch(targetUrl, { ...options, headers });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || data.message || `Request failed (${res.status})`);
+    throw new Error(data.error || data.detail || data.message || `Request failed (${res.status})`);
   }
   return data as T;
 }
@@ -63,6 +85,8 @@ export interface NavigatorSchema {
     name: string;
     schema: string;
     type: 'TABLE' | 'VIEW' | 'MATERIALIZED_VIEW';
+    format?: TableFormat;
+    version?: number;
     description?: string;
     rowCount: number;
     columns: ColumnDefinition[];
@@ -79,6 +103,21 @@ export const api = {
     apiFetch<{ serverConfig: ServerConfiguration }>('/api/server/config', {
       method: 'PATCH',
       body: JSON.stringify(patch),
+    }),
+
+  // Identity, AUTH_MODE & RBAC
+  getAuthSession: () => apiFetch<AuthSessionState>('/api/auth/session'),
+
+  loginSession: (payload: { userId?: string; role?: string; password?: string }) =>
+    apiFetch<{ authMode: string; token: string; activeUser: UserProfile }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateRbacPolicy: (policy: RbacPolicy) =>
+    apiFetch<{ rbacPolicies: RbacPolicy[] }>('/api/auth/rbac', {
+      method: 'POST',
+      body: JSON.stringify({ policy }),
     }),
 
   getAdminUsers: () =>
@@ -166,10 +205,37 @@ export const api = {
       `/api/navigator/connections/${encodeURIComponent(connectionId)}/tables/${encodeURIComponent(schema)}/${encodeURIComponent(table)}`,
     ),
 
-  executeSql: (connectionId: string, sql: string, limit = 500) =>
+  // Compute Warehouses & SQL Execution
+  getComputeWarehouses: () =>
+    apiFetch<{ warehouses: ComputeWarehouse[] }>('/api/compute/warehouses'),
+
+  toggleComputeWarehouse: (id: string) =>
+    apiFetch<{ warehouse: ComputeWarehouse }>(`/api/compute/warehouses/${encodeURIComponent(id)}/toggle`, {
+      method: 'POST',
+    }),
+
+  executeSql: (
+    connectionId: string,
+    sql: string,
+    limit = 500,
+    options?: { warehouseId?: string; executionId?: string; signal?: AbortSignal },
+  ) =>
     apiFetch<SQLExecuteInfo>('/api/sql/execute', {
       method: 'POST',
-      body: JSON.stringify({ connectionId, sql, limit }),
+      signal: options?.signal,
+      body: JSON.stringify({
+        connectionId,
+        sql,
+        limit,
+        warehouseId: options?.warehouseId,
+        executionId: options?.executionId,
+      }),
+    }),
+
+  cancelSql: (executionId: string) =>
+    apiFetch<{ cancelled: boolean; executionId: string }>('/api/sql/cancel', {
+      method: 'POST',
+      body: JSON.stringify({ executionId }),
     }),
 
   explainSql: (connectionId: string, sql: string) =>
@@ -285,7 +351,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  // ETL Studio & REST Destinations
+  // ETL Studio (DAG Workflows & Lakehouse Time Travel / Clone)
   getEtlPipelines: () => apiFetch<{ pipelines: EtlPipeline[] }>('/api/etl/pipelines'),
 
   saveEtlPipeline: (pipeline: Omit<EtlPipeline, 'id'> & { id?: string }) =>
@@ -297,7 +363,13 @@ export const api = {
   runEtlPipeline: (id: string) =>
     apiFetch<{
       pipeline: EtlPipeline;
-      outcome: { ok: boolean; rowsProcessed: number; message: string };
+      outcome: {
+        ok: boolean;
+        rowsProcessed: number;
+        message: string;
+        structuredLogs?: EtlPipeline['structuredLogs'];
+        schemaEvolutionPreview?: EtlPipeline['schemaEvolutionPreview'];
+      };
     }>(`/api/etl/pipelines/${encodeURIComponent(id)}/run`, {
       method: 'POST',
     }),
@@ -305,6 +377,61 @@ export const api = {
   deleteEtlPipeline: (id: string) =>
     apiFetch<{ deleted: boolean }>(`/api/etl/pipelines/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+    }),
+
+  getLakehouseTables: () =>
+    apiFetch<{
+      tables: Array<{
+        connectionId: string;
+        connectionName: string;
+        schema: string;
+        tableName: string;
+        format: TableFormat;
+        version: number;
+        rowCount: number;
+        snapshotCount: number;
+      }>;
+    }>('/api/lakehouse/tables'),
+
+  getLakehouseSnapshots: (connectionId: string, schema: string, tableName: string) =>
+    apiFetch<{
+      format: TableFormat;
+      currentVersion: number;
+      snapshots: LakehouseSnapshot[];
+    }>(
+      `/api/lakehouse/snapshots/${encodeURIComponent(connectionId)}/${encodeURIComponent(schema)}/${encodeURIComponent(tableName)}`,
+    ),
+
+  timeTravelPreview: (payload: {
+    connectionId: string;
+    schema: string;
+    tableName: string;
+    version: number;
+  }) =>
+    apiFetch<{
+      version: number;
+      timestamp: string;
+      format: TableFormat;
+      columns: ColumnDefinition[];
+      rows: Record<string, unknown>[];
+      summary: string;
+    }>('/api/lakehouse/time-travel', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  cloneLakehouseTable: (payload: {
+    connectionId: string;
+    sourceSchema: string;
+    sourceTable: string;
+    targetSchema?: string;
+    targetTable: string;
+    asOfVersion?: number;
+    targetFormat?: TableFormat;
+  }) =>
+    apiFetch<{ ok: boolean }>('/api/lakehouse/clone', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   getMirahConfig: () =>
@@ -340,13 +467,20 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  // Governance, Catalog, Lineage & Quality
+  // Governance, Unity Catalog Profiling, AST Lineage & Quality Rules
   getGovernanceOverview: () =>
     apiFetch<{
       catalog: DataCatalogEntry[];
       glossary: GlossaryTerm[];
       pipelines: EtlPipeline[];
     }>('/api/governance/overview'),
+
+  getDatasetProfile: (connectionId: string, schema: string, tableName: string) =>
+    apiFetch<DatasetProfileResponse>(
+      `/api/governance/profile/${encodeURIComponent(connectionId)}/${encodeURIComponent(schema)}/${encodeURIComponent(tableName)}`,
+    ),
+
+  getGovernanceLineage: () => apiFetch<LineageGraphResponse>('/api/governance/lineage'),
 
   updateCatalogEntry: (payload: {
     id: string;
@@ -372,6 +506,26 @@ export const api = {
       `/api/governance/quality/${encodeURIComponent(connectionId)}`,
     ),
 
+  getQualityRules: () =>
+    apiFetch<{ rules: DataQualityRule[]; history: QualityRunHistoryItem[] }>('/api/governance/rules'),
+
+  saveQualityRule: (payload: Omit<DataQualityRule, 'id'> & { id?: string }) =>
+    apiFetch<{ rule: DataQualityRule; runItem: QualityRunHistoryItem }>('/api/governance/rules', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  runQualityRule: (id: string) =>
+    apiFetch<{ rule: DataQualityRule; runItem: QualityRunHistoryItem }>(
+      `/api/governance/rules/${encodeURIComponent(id)}/run`,
+      { method: 'POST' },
+    ),
+
+  deleteQualityRule: (id: string) =>
+    apiFetch<{ deleted: boolean }>(`/api/governance/rules/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
   // Monitoring & Marketplace
   getMonitoringSnapshot: () => apiFetch<MonitoringSnapshot>('/api/monitoring/snapshot'),
 
@@ -385,9 +539,10 @@ export const api = {
 
   // AI Assistant
   runAiAssist: (payload: {
-    task: 'generate_sql' | 'optimize_sql' | 'explain_sql' | 'document_sql' | 'generate_ddl';
+    task: AiTaskKind;
     prompt: string;
     dialect?: string;
+    sourceDialect?: string;
     connectionId?: string;
   }) =>
     apiFetch<{ text: string; model: string }>('/api/ai/assist', {

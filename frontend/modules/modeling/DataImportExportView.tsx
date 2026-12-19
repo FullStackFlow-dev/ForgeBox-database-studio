@@ -31,15 +31,15 @@ export const DataImportExportView: React.FC<DataImportExportViewProps> = ({
   darkMode,
   onImported,
 }) => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [activeTab, setActiveTab] = useState<'import' | 'export'>(mode);
   useEffect(() => setActiveTab(mode), [mode]);
 
   // Import state
   const [format, setFormat] = useState<'csv' | 'excel' | 'json' | 'xml'>('csv');
-  const [rawText, setRawText] = useState(SAMPLE_IMPORT.csv);
+  const [rawText, setRawText] = useState('');
   const [connectionId, setConnectionId] = useState(connections[0]?.id || '');
-  const [targetTableName, setTargetTableName] = useState('IMPORTED_PARTNERS');
+  const [targetTableName, setTargetTableName] = useState('');
   const [inferredColumns, setInferredColumns] = useState<ColumnDefinition[]>([]);
   const [previewRows, setPreviewRows] = useState<Record<string, unknown>[]>([]);
   const [importStatus, setImportStatus] = useState<{ ok: boolean; text: string } | null>(null);
@@ -211,13 +211,12 @@ export const DataImportExportView: React.FC<DataImportExportViewProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           <div className={`p-4 rounded-lg border space-y-3 ${borderCls} ${darkMode ? 'bg-slate-900' : 'bg-white'}`}>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <select
                   value={format}
                   onChange={(e) => {
                     const fmt = e.target.value as typeof format;
                     setFormat(fmt);
-                    setRawText(SAMPLE_IMPORT[fmt]);
                   }}
                   className={inputCls}
                 >
@@ -231,22 +230,47 @@ export const DataImportExportView: React.FC<DataImportExportViewProps> = ({
                   {t('mod.ie.load_file')}
                   <input type="file" accept=".csv,.tsv,.txt,.json,.xml" onChange={handleFileUpload} className="hidden" />
                 </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRawText(SAMPLE_IMPORT[format]);
+                    if (!targetTableName.trim()) setTargetTableName('imported_partners');
+                  }}
+                  className={`px-2.5 py-1.5 rounded border text-[11px] font-medium cursor-pointer ${borderCls} hover:bg-slate-500/10 text-sky-600 dark:text-sky-400`}
+                >
+                  {lang === 'fr' ? 'Insérer un exemple' : 'Insert example'}
+                </button>
               </div>
               <button
                 type="button"
                 onClick={handlePreview}
-                className="px-3 py-1.5 rounded bg-sky-600 hover:bg-sky-700 text-white font-medium cursor-pointer"
+                disabled={!rawText.trim()}
+                className="px-3 py-1.5 rounded bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white font-medium cursor-pointer"
               >
                 {t('mod.ie.detect')}
               </button>
             </div>
 
-            <textarea
-              value={rawText}
-              onChange={(e) => setRawText(e.target.value)}
-              rows={10}
-              className={`w-full font-mono text-[11px] ${inputCls}`}
-            />
+            <div className="space-y-1">
+              <span className="text-[11px] text-slate-500 block">
+                {lang === 'fr'
+                  ? `Collez vos données brutes au format ${format.toUpperCase()} ou importez un fichier local.`
+                  : `Paste raw ${format.toUpperCase()} data or upload a local file.`}
+              </span>
+              <textarea
+                value={rawText}
+                onChange={(e) => setRawText(e.target.value)}
+                rows={10}
+                placeholder={
+                  format === 'json'
+                    ? '[{"id": 1, "colonne": "valeur"}]'
+                    : format === 'xml'
+                      ? '<dataset><row><colonne>valeur</colonne></row></dataset>'
+                      : 'id,nom,statut\n1,exemple,actif'
+                }
+                className={`w-full font-mono text-[11px] ${inputCls}`}
+              />
+            </div>
 
             <div className="grid grid-cols-2 gap-3 pt-1">
               <label className="space-y-1">
@@ -268,6 +292,11 @@ export const DataImportExportView: React.FC<DataImportExportViewProps> = ({
                 <input
                   value={targetTableName}
                   onChange={(e) => setTargetTableName(e.target.value)}
+                  placeholder={
+                    lang === 'fr'
+                      ? 'Nom de la table cible en snake_case (ex. : raw_aid_worker_incidents)'
+                      : 'Target table name in snake_case (e.g. raw_aid_worker_incidents)'
+                  }
                   className={`w-full ${inputCls}`}
                 />
               </label>
@@ -276,7 +305,8 @@ export const DataImportExportView: React.FC<DataImportExportViewProps> = ({
             <button
               type="button"
               onClick={handleCommitImport}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
+              disabled={!rawText.trim() || !targetTableName.trim()}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold cursor-pointer"
             >
               <FileUp className="w-4 h-4" />
               {t('mod.ie.import_btn')}

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img" aria-label="Microsoft SQL Server">
+  <ellipse cx="10.5" cy="5.8" rx="6.5" ry="2.4" fill="#CC2927"/>
+  <path d="M4 5.8V11C4 12.3 6.9 13.4 10.5 13.4C14.1 13.4 17 12.3 17 11V5.8" fill="none" stroke="#CC2927" stroke-width="1.9"/>
+  <path d="M4 11V16.8C4 18.1 6.9 19.2 10.5 19.2C14.1 19.2 17 18.1 17 16.8V11" fill="none" stroke="#DC2626" stroke-width="1.9"/>
+  <rect x="12.8" y="13" width="8.8" height="7" rx="1.4" fill="#B91C1C"/>
+  <text x="17.2" y="18.1" text-anchor="middle" fill="#FFFFFF" font-size="4.6" font-weight="800" font-family="Arial, sans-serif">SQL</text>
+</svg>

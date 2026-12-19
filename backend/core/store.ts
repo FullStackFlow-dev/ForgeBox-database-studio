@@ -1,15 +1,20 @@
 import type {
   AuditLogEntry,
+  ComputeWarehouse,
   ConnectionConfig,
   DataCatalogEntry,
+  DataQualityRule,
   DatabasePrincipal,
   DatabaseRoutineObject,
   DriverInfo,
   EtlPipeline,
   GlossaryTerm,
+  LakehouseSnapshot,
   MarketplaceExtension,
   MirahPushLog,
   MirahSyncJob,
+  QualityRunHistoryItem,
+  RbacPolicy,
   SavedScript,
   ServerConfiguration,
   SqlHistoryEntry,
@@ -18,6 +23,7 @@ import type {
   UserProfile,
 } from '../../frontend/shared/types.ts';
 import type { StoredMirahTarget } from '../connectors/mirahConnector.ts';
+import { evaluateQualityRule, recordLakehouseSnapshot } from '../services/lakehouseEngine.ts';
 
 export const DRIVERS: DriverInfo[] = [
   // Core Databases
@@ -674,6 +680,54 @@ class ForgeBoxStore {
   auditLogs: AuditLogEntry[] = [];
   marketplaceExtensions = new Map<string, MarketplaceExtension>();
 
+  // Compute Warehouses & Active Execution Registry (Snowflake-style Compute Isolation)
+  warehouses = new Map<string, ComputeWarehouse>();
+  activeExecutions = new Map<string, { cancelled: boolean; warehouseId: string; startedAt: number }>();
+
+  // Lakehouse Delta/Iceberg Snapshots (Time Travel & Zero-Copy Clone)
+  lakehouseSnapshots = new Map<string, LakehouseSnapshot[]>();
+
+  // Data Quality Rules & Compliance History
+  qualityRules = new Map<string, DataQualityRule>();
+  qualityHistory: QualityRunHistoryItem[] = [];
+
+  // RBAC Policies & Role Switcher Sessions
+  rbacPolicies: RbacPolicy[] = [
+    {
+      role: 'admin',
+      allowedConnections: ['*'],
+      allowedSchemas: ['*'],
+      canUnmaskPii: true,
+      canExecuteWrite: true,
+      canManageAdmin: true,
+    },
+    {
+      role: 'data-engineer',
+      allowedConnections: ['*'],
+      allowedSchemas: ['*'],
+      canUnmaskPii: true,
+      canExecuteWrite: true,
+      canManageAdmin: false,
+    },
+    {
+      role: 'analyst',
+      allowedConnections: ['cb-h2-chinook', 'cb-pg-analytics', 'cb-oracle-demo'],
+      allowedSchemas: ['PUBLIC', 'public', 'ERP'],
+      canUnmaskPii: false,
+      canExecuteWrite: false,
+      canManageAdmin: false,
+    },
+    {
+      role: 'viewer',
+      allowedConnections: ['cb-h2-chinook', 'cb-pg-analytics'],
+      allowedSchemas: ['PUBLIC', 'public'],
+      canUnmaskPii: false,
+      canExecuteWrite: false,
+      canManageAdmin: false,
+    },
+  ];
+  sessions = new Map<string, UserProfile>();
+
   // REST destination configs & streaming jobs (used by ETL Studio REST API destination)
   mirahTargets = new Map<string, StoredMirahTarget>();
   mirahSyncJobs = new Map<string, MirahSyncJob>();
@@ -737,7 +791,7 @@ class ForgeBoxStore {
   private seed() {
     this.users.set('forgebox-admin', {
       userId: 'forgebox-admin',
-      displayName: 'ForgeBox Workspace',
+      displayName: 'ForgeBox Workspace (Admin)',
       isAnonymous: false,
       teams: ['admin', 'data-engineer', 'user'],
       enabled: true,
@@ -750,6 +804,79 @@ class ForgeBoxStore {
       teams: ['data-engineer', 'user'],
       enabled: true,
     });
+    this.users.set('analyst', {
+      userId: 'analyst',
+      displayName: 'BI Analyst (PII Masked)',
+      isAnonymous: false,
+      teams: ['analyst', 'user'],
+      enabled: true,
+    });
+    this.users.set('viewer', {
+      userId: 'viewer',
+      displayName: 'Governance Viewer',
+      isAnonymous: false,
+      teams: ['viewer'],
+      enabled: true,
+    });
+
+    // Seed Compute Warehouses (Snowflake-style XS -> XL compute isolation)
+    const warehousesSeed: ComputeWarehouse[] = [
+      {
+        id: 'wh-analytics-xs',
+        name: 'WH_ANALYTICS_XS',
+        size: 'XS',
+        maxConcurrency: 4,
+        statementTimeoutMs: 5000,
+        maxRows: 500,
+        runningQueries: 0,
+        queueCount: 0,
+        creditsPerHour: 1,
+        autoSuspendMinutes: 5,
+        status: 'RUNNING',
+      },
+      {
+        id: 'wh-bi-s',
+        name: 'WH_BI_SERVING_S',
+        size: 'S',
+        maxConcurrency: 8,
+        statementTimeoutMs: 10000,
+        maxRows: 2000,
+        runningQueries: 0,
+        queueCount: 0,
+        creditsPerHour: 2,
+        autoSuspendMinutes: 10,
+        status: 'RUNNING',
+      },
+      {
+        id: 'wh-etl-m',
+        name: 'WH_ETL_LAKEHOUSE_M',
+        size: 'M',
+        maxConcurrency: 12,
+        statementTimeoutMs: 20000,
+        maxRows: 10000,
+        runningQueries: 0,
+        queueCount: 0,
+        creditsPerHour: 4,
+        autoSuspendMinutes: 15,
+        status: 'RUNNING',
+      },
+      {
+        id: 'wh-ml-xl',
+        name: 'WH_ENTERPRISE_XL',
+        size: 'XL',
+        maxConcurrency: 24,
+        statementTimeoutMs: 30000,
+        maxRows: 50000,
+        runningQueries: 0,
+        queueCount: 0,
+        creditsPerHour: 16,
+        autoSuspendMinutes: 30,
+        status: 'SUSPENDED',
+      },
+    ];
+    for (const wh of warehousesSeed) {
+      this.warehouses.set(wh.id, wh);
+    }
 
     const h2Conn: ConnectionConfig = {
       id: 'cb-h2-chinook',
@@ -956,10 +1083,10 @@ class ForgeBoxStore {
       this.scripts.set(sc.id, sc);
     }
 
-    // Seed ETL Pipelines
+    // Seed ETL Pipelines (Multi-Task DAG Workflows + Lakehouse formats)
     this.etlPipelines.set('etl-1', {
       id: 'etl-1',
-      name: 'Oracle ERP Sales → Clean Staging Table',
+      name: 'Oracle ERP Sales → Delta Lake Gold',
       sourceConnectionId: 'cb-oracle-demo',
       sourceSql: 'SELECT SALE_ID, REGION, PRODUCT_CODE, REVENUE_EUR, SALE_DATE FROM ERP.ERP_SALES;',
       transforms: [
@@ -967,26 +1094,168 @@ class ForgeBoxStore {
         { id: 't2', kind: 'deduplicate', label: 'Remove duplicate records' },
         { id: 't3', kind: 'add_timestamp', label: 'Append PROCESSED_AT audit column' },
       ],
-      destinationType: 'SQL_TABLE',
+      destinationType: 'DELTA_LAKE',
       destinationConnectionId: 'cb-pg-analytics',
       destinationTarget: 'public.erp_sales_curated',
+      triggerType: 'cron',
+      scheduleCron: '0 */6 * * *',
+      maxRetries: 2,
+      tasks: [
+        {
+          id: 'task-extract-clients',
+          name: 'Validate ERP_CLIENTS Dimensions',
+          sql: 'SELECT CLIENT_ID, CLIENT_NAME, SECTOR FROM ERP.ERP_CLIENTS;',
+          dependsOn: [],
+          params: { region: 'WA-SN' },
+          retries: 1,
+          timeoutSec: 30,
+          status: 'SUCCESS',
+          lastDurationMs: 4,
+        },
+        {
+          id: 'task-extract-sales',
+          name: 'Extract & Enrich ERP_SALES Ledger',
+          sql: 'SELECT SALE_ID, REGION, PRODUCT_CODE, REVENUE_EUR, SALE_DATE FROM ERP.ERP_SALES;',
+          dependsOn: ['task-extract-clients'],
+          retries: 2,
+          timeoutSec: 60,
+          status: 'SUCCESS',
+          lastDurationMs: 6,
+        },
+      ],
       lastRunAt: '2026-12-14T06:00:00.000Z',
       lastStatus: 'SUCCESS',
       lastRowsProcessed: 5,
-      lastMessage: 'Loaded 5 row(s) into public.erp_sales_curated',
+      lastMessage: 'Loaded 5 row(s) into public.erp_sales_curated (DELTA_LAKE v1)',
     });
 
     this.etlPipelines.set('etl-2', {
       id: 'etl-2',
-      name: 'PostgreSQL Active Accounts → S3 Data Lake',
+      name: 'PostgreSQL Active Accounts → Apache Iceberg Lakehouse',
       sourceConnectionId: 'cb-pg-analytics',
       sourceSql: 'SELECT id, email, plan, signup_date FROM public.users WHERE is_active = true;',
       transforms: [
         { id: 't4', kind: 'drop_nulls', label: 'Drop incomplete records' },
       ],
-      destinationType: 'S3',
-      destinationTarget: 's3://forgebox-lakehouse/curated/active_users.parquet',
+      destinationType: 'APACHE_ICEBERG',
+      destinationConnectionId: 'cb-pg-analytics',
+      destinationTarget: 'public.active_users_iceberg',
+      triggerType: 'manual',
+      scheduleCron: '0 2 * * *',
+      maxRetries: 1,
+      tasks: [
+        {
+          id: 'task-filter-active',
+          name: 'Filter Active Users Snapshot',
+          sql: 'SELECT id, email, plan, signup_date FROM public.users WHERE is_active = true;',
+          dependsOn: [],
+          retries: 1,
+          timeoutSec: 30,
+        },
+      ],
     });
+
+    // Seed Lakehouse formats & Time Travel versions on demo tables
+    const pgTables = this.connectionTables.get('cb-pg-analytics');
+    const usersTbl = pgTables?.get('public.users');
+    if (usersTbl) {
+      usersTbl.format = 'DELTA_LAKE';
+      recordLakehouseSnapshot(
+        this.lakehouseSnapshots,
+        'cb-pg-analytics',
+        usersTbl,
+        'WRITE',
+        'Initial Delta Lake v1 ingestion (4 base accounts)',
+      );
+      recordLakehouseSnapshot(
+        this.lakehouseSnapshots,
+        'cb-pg-analytics',
+        usersTbl,
+        'MERGE',
+        'Upserted enterprise seat & plan updates (v2)',
+      );
+    }
+    const ordersTbl = pgTables?.get('public.orders');
+    if (ordersTbl) {
+      ordersTbl.format = 'APACHE_ICEBERG';
+      recordLakehouseSnapshot(
+        this.lakehouseSnapshots,
+        'cb-pg-analytics',
+        ordersTbl,
+        'WRITE',
+        'Apache Iceberg v1 snapshot committed',
+      );
+    }
+
+    // Seed Executable Data Quality Rules
+    const rulesSeed: DataQualityRule[] = [
+      {
+        id: 'dq-rule-1',
+        name: 'Users Email Not Null',
+        connectionId: 'cb-pg-analytics',
+        schema: 'public',
+        tableName: 'users',
+        columnName: 'email',
+        ruleKind: 'NOT_NULL',
+        config: {},
+        severity: 'CRITICAL',
+        enabled: true,
+      },
+      {
+        id: 'dq-rule-2',
+        name: 'Users Email Format (Regex)',
+        connectionId: 'cb-pg-analytics',
+        schema: 'public',
+        tableName: 'users',
+        columnName: 'email',
+        ruleKind: 'REGEX',
+        config: { pattern: '^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$' },
+        severity: 'CRITICAL',
+        enabled: true,
+      },
+      {
+        id: 'dq-rule-3',
+        name: 'Orders Amount Range (1 - 10000 USD)',
+        connectionId: 'cb-pg-analytics',
+        schema: 'public',
+        tableName: 'orders',
+        columnName: 'amount_usd',
+        ruleKind: 'RANGE',
+        config: { min: 1, max: 10000 },
+        severity: 'WARNING',
+        enabled: true,
+      },
+      {
+        id: 'dq-rule-4',
+        name: 'Users Primary Key Uniqueness',
+        connectionId: 'cb-pg-analytics',
+        schema: 'public',
+        tableName: 'users',
+        columnName: 'id',
+        ruleKind: 'UNIQUE',
+        config: {},
+        severity: 'CRITICAL',
+        enabled: true,
+      },
+      {
+        id: 'dq-rule-5',
+        name: 'ERP Sales Freshness (< 24h)',
+        connectionId: 'cb-oracle-demo',
+        schema: 'ERP',
+        tableName: 'ERP_SALES',
+        ruleKind: 'FRESHNESS',
+        config: { maxAgeHours: 24 },
+        severity: 'WARNING',
+        enabled: true,
+      },
+    ];
+    for (const rule of rulesSeed) {
+      this.qualityRules.set(rule.id, rule);
+      const tblMap = this.connectionTables.get(rule.connectionId);
+      const tbl = tblMap?.get(`${rule.schema}.${rule.tableName}`.toLowerCase());
+      const runItem = evaluateQualityRule(rule, tbl);
+      this.qualityHistory.unshift(runItem);
+    }
 
     // Seed Governance Glossary
     const glossary: GlossaryTerm[] = [

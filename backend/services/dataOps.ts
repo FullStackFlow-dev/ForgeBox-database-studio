@@ -2,13 +2,17 @@ import type {
   ColumnDefinition,
   ConnectionConfig,
   DataQualityReport,
+  EtlDagTask,
   EtlPipeline,
+  EtlRunLogEntry,
   EtlTransformStep,
   ExplainPlanNode,
+  LakehouseSnapshot,
   TableData,
 } from '../../frontend/shared/types.ts';
 import { executeSqlScript } from './sqlEngine.ts';
 import { pushDatasetToMirah, type StoredMirahTarget } from '../connectors/mirahConnector.ts';
+import { recordLakehouseSnapshot } from './lakehouseEngine.ts';
 
 export type ImportFormat = 'csv' | 'json' | 'xml' | 'excel';
 
@@ -404,6 +408,32 @@ export function computeDataQualityReports(
   return reports;
 }
 
+function orderDagTasks(tasks: EtlDagTask[]): EtlDagTask[] {
+  const remaining = new Map(tasks.map((t) => [t.id, t]));
+  const ordered: EtlDagTask[] = [];
+  const resolved = new Set<string>();
+  let guard = tasks.length * 2 + 4;
+
+  while (remaining.size > 0 && guard-- > 0) {
+    let progressed = false;
+    for (const [id, task] of remaining.entries()) {
+      const depsReady = (task.dependsOn || []).every((dep) => resolved.has(dep) || !remaining.has(dep));
+      if (depsReady) {
+        ordered.push(task);
+        resolved.add(id);
+        remaining.delete(id);
+        progressed = true;
+      }
+    }
+    if (!progressed) {
+      // Break any cycle deterministically
+      for (const task of remaining.values()) ordered.push(task);
+      break;
+    }
+  }
+  return ordered;
+}
+
 export async function runEtlPipeline(
   pipeline: EtlPipeline,
   sourceConn: ConnectionConfig,
@@ -411,61 +441,192 @@ export async function runEtlPipeline(
   allTablesByConn: Map<string, Map<string, TableData>>,
   allConnections: Map<string, ConnectionConfig>,
   restTargets: Map<string, StoredMirahTarget>,
-): Promise<{ ok: boolean; rowsProcessed: number; message: string }> {
-  const exec = executeSqlScript(sourceTables, sourceConn.defaultSchema, pipeline.sourceSql, 2000);
-  if (exec.error) {
-    return { ok: false, rowsProcessed: 0, message: exec.error };
-  }
-  const rs = exec.results.find((r) => r.resultSet)?.resultSet;
-  if (!rs) {
-    return { ok: false, rowsProcessed: 0, message: 'Source query returned no result set' };
+  snapshotsMap?: Map<string, LakehouseSnapshot[]>,
+): Promise<{
+  ok: boolean;
+  rowsProcessed: number;
+  message: string;
+  structuredLogs: EtlRunLogEntry[];
+  schemaEvolutionPreview: NonNullable<EtlPipeline['schemaEvolutionPreview']>;
+}> {
+  const logs: EtlRunLogEntry[] = [];
+  const pushLog = (taskId: string, level: EtlRunLogEntry['level'], message: string) => {
+    logs.push({ timestamp: new Date().toISOString(), taskId, level, message });
+  };
+
+  const dagTasks =
+    pipeline.tasks && pipeline.tasks.length > 0
+      ? orderDagTasks(pipeline.tasks)
+      : [
+          {
+            id: 'extract-main',
+            name: 'Extract Primary Dataset',
+            sql: pipeline.sourceSql,
+            dependsOn: [],
+            retries: pipeline.maxRetries ?? 1,
+            timeoutSec: 30,
+          },
+        ];
+
+  let lastResultSet: NonNullable<ReturnType<typeof executeSqlScript>['results'][number]['resultSet']> | undefined;
+
+  for (const task of dagTasks) {
+    const taskStart = performance.now();
+    task.status = 'RUNNING';
+    let substitutedSql = task.sql || pipeline.sourceSql;
+    if (task.params) {
+      for (const [k, v] of Object.entries(task.params)) {
+        substitutedSql = substitutedSql.replaceAll(`{{${k}}}`, v);
+      }
+    }
+    const maxAttempts = Math.max(1, (task.retries ?? 0) + 1);
+    let exec = executeSqlScript(sourceTables, sourceConn.defaultSchema, substitutedSql, 2000);
+    let attempt = 1;
+    while (exec.error && attempt < maxAttempts) {
+      pushLog(task.id, 'WARN', `Attempt ${attempt} failed (${exec.error}); retrying...`);
+      attempt++;
+      exec = executeSqlScript(sourceTables, sourceConn.defaultSchema, substitutedSql, 2000);
+    }
+
+    task.lastDurationMs = Math.max(1, Math.round(performance.now() - taskStart));
+    if (exec.error) {
+      task.status = 'ERROR';
+      pushLog(task.id, 'ERROR', `Task "${task.name}" failed: ${exec.error}`);
+      pipeline.structuredLogs = logs;
+      return {
+        ok: false,
+        rowsProcessed: 0,
+        message: exec.error,
+        structuredLogs: logs,
+        schemaEvolutionPreview: [],
+      };
+    }
+
+    task.status = 'SUCCESS';
+    const taskRs = exec.results.find((r) => r.resultSet)?.resultSet;
+    if (taskRs) lastResultSet = taskRs;
+    pushLog(
+      task.id,
+      'INFO',
+      `Task "${task.name}" succeeded in ${task.lastDurationMs} ms (${taskRs?.totalRows ?? 0} row(s))`,
+    );
   }
 
-  const cols: ColumnDefinition[] = rs.columns.map((c) => ({
+  if (!lastResultSet) {
+    pushLog('pipeline', 'ERROR', 'Source DAG returned no result set');
+    pipeline.structuredLogs = logs;
+    return {
+      ok: false,
+      rowsProcessed: 0,
+      message: 'Source query returned no result set',
+      structuredLogs: logs,
+      schemaEvolutionPreview: [],
+    };
+  }
+
+  const cols: ColumnDefinition[] = lastResultSet.columns.map((c) => ({
     name: c.name,
     typeName: c.typeName,
     dataKind: c.dataKind,
     required: c.required,
     primaryKey: c.primaryKey,
   }));
-  const rowObjs: Record<string, unknown>[] = rs.rows.map((r) => {
+  const rowObjs: Record<string, unknown>[] = lastResultSet.rows.map((r) => {
     const obj: Record<string, unknown> = {};
-    rs.columns.forEach((c, idx) => {
+    lastResultSet!.columns.forEach((c, idx) => {
       obj[c.name] = r[idx];
     });
     return obj;
   });
 
   const transformed = applyPrepTransforms(cols, rowObjs, pipeline.transforms);
+  pushLog(
+    'transform',
+    'INFO',
+    `Applied ${pipeline.transforms.length} transformation(s): quality ${transformed.qualityBefore}% → ${transformed.qualityAfter}%`,
+  );
 
-  if (pipeline.destinationType === 'SQL_TABLE') {
+  let schemaEvolutionPreview: NonNullable<EtlPipeline['schemaEvolutionPreview']> = transformed.columns.map(
+    (c) => ({ column: c.name, change: 'UNCHANGED', typeName: c.typeName }),
+  );
+
+  if (
+    pipeline.destinationType === 'SQL_TABLE' ||
+    pipeline.destinationType === 'DELTA_LAKE' ||
+    pipeline.destinationType === 'APACHE_ICEBERG'
+  ) {
     const destConnId = pipeline.destinationConnectionId || sourceConn.id;
-    const destConn = allConnections.get(destConnId);
-    if (!destConn) {
-      return { ok: false, rowsProcessed: 0, message: 'Destination SQL connection not found' };
-    }
-    let destMap = allTablesByConn.get(destConnId);
+    const destConn = allConnections.get(destConnId) || sourceConn;
+    let destMap = allTablesByConn.get(destConn.id);
     if (!destMap) {
       destMap = new Map<string, TableData>();
-      allTablesByConn.set(destConnId, destMap);
+      allTablesByConn.set(destConn.id, destMap);
     }
     const cleanTarget = pipeline.destinationTarget.trim() || 'ETL_OUTPUT';
     const [schemaPart, namePart] = cleanTarget.includes('.')
       ? cleanTarget.split('.', 2)
       : [destConn.defaultSchema, cleanTarget];
     const key = `${schemaPart}.${namePart}`.toLowerCase();
-    destMap.set(key, {
+    const existingTable = destMap.get(key);
+
+    if (existingTable) {
+      const existingCols = new Map(existingTable.columns.map((c) => [c.name.toLowerCase(), c]));
+      schemaEvolutionPreview = transformed.columns.map((c) => {
+        const prev = existingCols.get(c.name.toLowerCase());
+        if (!prev) return { column: c.name, change: 'ADDED', typeName: c.typeName };
+        if (prev.typeName !== c.typeName) return { column: c.name, change: 'MODIFIED', typeName: c.typeName };
+        return { column: c.name, change: 'UNCHANGED', typeName: c.typeName };
+      });
+    } else {
+      schemaEvolutionPreview = transformed.columns.map((c) => ({
+        column: c.name,
+        change: 'ADDED',
+        typeName: c.typeName,
+      }));
+    }
+
+    const format =
+      pipeline.destinationType === 'DELTA_LAKE'
+        ? 'DELTA_LAKE'
+        : pipeline.destinationType === 'APACHE_ICEBERG'
+          ? 'APACHE_ICEBERG'
+          : existingTable?.format ?? 'STANDARD';
+
+    const newTable: TableData = {
       name: namePart,
       schema: schemaPart,
       type: 'TABLE',
-      description: `Populated by ETL pipeline "${pipeline.name}"`,
+      format,
+      version: (existingTable?.version ?? 0) + 1,
+      description: `Populated by ETL DAG "${pipeline.name}" (${format})`,
       columns: transformed.columns,
       rows: transformed.rows,
-    });
+    };
+    destMap.set(key, newTable);
+
+    if (snapshotsMap) {
+      recordLakehouseSnapshot(
+        snapshotsMap,
+        destConn.id,
+        newTable,
+        existingTable ? 'MERGE' : 'WRITE',
+        `ETL DAG "${pipeline.name}" committed ${transformed.rows.length} row(s)`,
+      );
+    }
+    pushLog(
+      'load',
+      'INFO',
+      `Committed ${transformed.rows.length} row(s) to ${schemaPart}.${namePart} [${format} v${newTable.version}]`,
+    );
+    pipeline.structuredLogs = logs;
+    pipeline.schemaEvolutionPreview = schemaEvolutionPreview;
+
     return {
       ok: true,
       rowsProcessed: transformed.rows.length,
-      message: `Loaded ${transformed.rows.length} row(s) into ${schemaPart}.${namePart} (Quality ${transformed.qualityBefore}% → ${transformed.qualityAfter}%)`,
+      message: `Loaded ${transformed.rows.length} row(s) into ${schemaPart}.${namePart} (${format} v${newTable.version}, Quality ${transformed.qualityBefore}% → ${transformed.qualityAfter}%)`,
+      structuredLogs: logs,
+      schemaEvolutionPreview,
     };
   }
 
@@ -486,7 +647,7 @@ export async function runEtlPipeline(
     const res = await pushDatasetToMirah(target, {
       connectionName: sourceConn.name,
       sourceQuery: pipeline.sourceSql,
-      tableName: rs.tableName,
+      tableName: lastResultSet.tableName,
       columns: transformed.columns.map((c, pos) => ({
         position: pos,
         name: c.name,
@@ -498,19 +659,38 @@ export async function runEtlPipeline(
       })),
       rows: transformed.rows.map((row) => transformed.columns.map((c) => row[c.name])),
     });
+    pushLog(
+      'load',
+      res.ok ? 'INFO' : 'ERROR',
+      res.ok
+        ? `Streamed ${transformed.rows.length} row(s) to ${target.endpointUrl}`
+        : `REST HTTP ${res.httpStatus}: ${res.responsePreview}`,
+    );
+    pipeline.structuredLogs = logs;
+    pipeline.schemaEvolutionPreview = schemaEvolutionPreview;
     return {
       ok: res.ok,
       rowsProcessed: transformed.rows.length,
       message: res.ok
         ? `Streamed ${transformed.rows.length} row(s) to ${target.endpointUrl} (HTTP ${res.httpStatus})`
         : `REST destination returned HTTP ${res.httpStatus || 'ERR'}: ${res.responsePreview}`,
+      structuredLogs: logs,
+      schemaEvolutionPreview,
     };
   }
 
-  // Cloud Object Storage staging (S3 / Azure Storage / Google Storage)
+  pushLog(
+    'load',
+    'INFO',
+    `Staged ${transformed.rows.length} row(s) as Parquet/Iceberg batch to ${pipeline.destinationType} (${pipeline.destinationTarget})`,
+  );
+  pipeline.structuredLogs = logs;
+  pipeline.schemaEvolutionPreview = schemaEvolutionPreview;
   return {
     ok: true,
     rowsProcessed: transformed.rows.length,
     message: `Staged ${transformed.rows.length} row(s) as Parquet/JSON batch to ${pipeline.destinationType} (${pipeline.destinationTarget})`,
+    structuredLogs: logs,
+    schemaEvolutionPreview,
   };
 }

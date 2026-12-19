@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AuthSessionState,
   ConnectionConfig,
   DriverInfo,
   SavedScript,
@@ -35,7 +36,12 @@ import type {
   UserProfile,
 } from '../shared/types';
 import { useI18n } from '../shared/i18n';
-import { api } from '../services/api/client';
+import {
+  api,
+  getStoredRolePreview,
+  setStoredRolePreview,
+  setStoredSessionToken,
+} from '../services/api/client';
 import { DatabaseNavigator } from '../modules/explorer/DatabaseNavigator';
 import { SqlEditorTab } from '../modules/sql-editor/SqlEditorTab';
 import { TableViewerTab } from '../modules/explorer/TableViewerTab';
@@ -97,7 +103,16 @@ export function App() {
   const [tabs, setTabs] = useState<WorkbenchTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string>('');
   const [activeModule, setActiveModule] = useState<StudioModuleId>('workspace');
-  const [darkMode, setDarkMode] = useState(false);
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('fb_theme_mode') === 'dark';
+    } catch {
+      return false;
+    }
+  });
+  const [authSession, setAuthSession] = useState<AuthSessionState | null>(null);
+  const [activeRole, setActiveRole] = useState<string>(() => getStoredRolePreview());
+  const [showAuthModal, setShowAuthModal] = useState(false);
   const [showConnectionModal, setShowConnectionModal] = useState(false);
   const [preselectedDriverId, setPreselectedDriverId] = useState<string | undefined>(undefined);
   const [refreshSignal, setRefreshSignal] = useState(0);
@@ -126,6 +141,40 @@ export function App() {
   useEffect(() => {
     localStorage.setItem('fb_explorer_collapsed', String(explorerCollapsed));
   }, [explorerCollapsed]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('fb_theme_mode', darkMode ? 'dark' : 'light');
+    } catch {
+      // ignore storage quota / privacy mode errors
+    }
+    document.documentElement.classList.toggle('dark', darkMode);
+    document.documentElement.style.colorScheme = darkMode ? 'dark' : 'light';
+  }, [darkMode]);
+
+  useEffect(() => {
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === 'fb_theme_mode') {
+        setDarkMode(e.newValue === 'dark');
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+    return () => window.removeEventListener('storage', handleStorage);
+  }, []);
+
+  const toggleTheme = useCallback(() => {
+    setDarkMode((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('fb_theme_mode', next ? 'dark' : 'light');
+      } catch {
+        // ignore storage errors
+      }
+      document.documentElement.classList.toggle('dark', next);
+      document.documentElement.style.colorScheme = next ? 'dark' : 'light';
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     if (!draggingPanel) return;
@@ -162,13 +211,23 @@ export function App() {
   }
 
   const loadWorkspace = useCallback(async () => {
-    const [cfgRes, connRes, scrRes] = await Promise.all([
+    const [cfgRes, connRes, scrRes, authRes] = await Promise.all([
       api.getServerConfig(),
       api.getConnections(),
       api.getScripts(),
+      api.getAuthSession().catch(() => null),
     ]);
     setServerConfig(cfgRes.serverConfig);
-    setActiveUser(cfgRes.activeUser);
+    setActiveUser(authRes?.activeUser || cfgRes.activeUser);
+    if (authRes) {
+      setAuthSession(authRes);
+      if (authRes.activeUser?.teams?.[0]) {
+        setActiveRole(authRes.activeUser.teams[0]);
+      }
+      if (authRes.authMode !== 'none' && authRes.activeUser.isAnonymous) {
+        setShowAuthModal(true);
+      }
+    }
     setDrivers(cfgRes.drivers);
     setConnections(connRes.connections);
     setScripts(scrRes.scripts);
@@ -176,15 +235,12 @@ export function App() {
     setTabs((prev) => {
       if (prev.length > 0) return prev;
       const defaultConn = connRes.connections[0];
-      const defaultScript = scrRes.scripts[0];
       const initialTab: WorkbenchTab = {
         id: 'tab-sql-1',
         type: 'sql',
-        title: defaultScript?.name || 'SQL Editor 1',
+        title: 'SQL Editor 1',
         connectionId: defaultConn?.id || '',
-        initialSql:
-          defaultScript?.content ||
-          'SELECT * FROM PUBLIC.ARTIST;\n-- Try JOINs, GROUP BY, INSERT, UPDATE, or SHOW TABLES;',
+        initialSql: '',
       };
       setActiveTabId(initialTab.id);
       return [initialTab];
@@ -195,6 +251,22 @@ export function App() {
     loadWorkspace();
   }, [loadWorkspace]);
 
+  async function handleRoleSwitch(nextRole: string) {
+    setActiveRole(nextRole);
+    setStoredRolePreview(nextRole);
+    if (authSession?.authMode && authSession.authMode !== 'none') {
+      const loginRes = await api.loginSession({ role: nextRole });
+      setStoredSessionToken(loginRes.token);
+      setActiveUser(loginRes.activeUser);
+      setShowAuthModal(false);
+    }
+    const nextSess = await api.getAuthSession().catch(() => null);
+    if (nextSess) {
+      setAuthSession(nextSess);
+      setActiveUser(nextSess.activeUser);
+    }
+  }
+
   function openSqlTab(connectionId?: string, initialSql?: string, title?: string) {
     const id = `tab-sql-${Date.now()}`;
     const sqlCount = tabs.filter((t) => t.type === 'sql').length + 1;
@@ -203,9 +275,7 @@ export function App() {
       type: 'sql',
       title: title || `SQL Editor ${sqlCount}`,
       connectionId: connectionId || connections[0]?.id || '',
-      initialSql:
-        initialSql ??
-        `-- Connected to ${connections.find((c) => c.id === connectionId)?.name || 'Database'}\nSHOW TABLES;`,
+      initialSql: initialSql ?? '',
     };
     setTabs((prev) => [...prev, newTab]);
     setActiveTabId(id);
@@ -447,7 +517,9 @@ export function App() {
 
               <div className={`w-full py-2 border-t flex flex-col items-center gap-1.5 ${borderCls}`}>
                 <button
-                  onClick={() => setDarkMode((d) => !d)}
+                  type="button"
+                  onClick={toggleTheme}
+                  aria-pressed={darkMode}
                   title={darkMode ? t('theme.light') : t('theme.dark')}
                   className={`p-1.5 rounded-md cursor-pointer ${
                     darkMode ? 'hover:bg-slate-800 text-amber-400' : 'hover:bg-slate-100 text-slate-600'
@@ -524,7 +596,9 @@ export function App() {
               {/* Rail Footer: Theme, Language (FR/EN), Account */}
               <div className={`p-2.5 border-t space-y-1.5 text-xs ${borderCls}`}>
                 <button
-                  onClick={() => setDarkMode((d) => !d)}
+                  type="button"
+                  onClick={toggleTheme}
+                  aria-pressed={darkMode}
                   className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-md cursor-pointer ${
                     darkMode ? 'hover:bg-slate-800 text-slate-300' : 'hover:bg-slate-100 text-slate-700'
                   }`}
@@ -562,14 +636,29 @@ export function App() {
                 </button>
 
                 <div
-                  className={`flex items-center gap-2 px-2.5 py-1.5 rounded-md ${
+                  className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md ${
                     darkMode ? 'bg-slate-800/70 text-slate-200' : 'bg-slate-100 text-slate-700'
                   }`}
                 >
-                  <UserIcon className="w-3.5 h-3.5 text-sky-600 shrink-0" />
-                  <span className="truncate font-medium">
-                    {activeUser?.displayName || 'ForgeBox Workspace'}
-                  </span>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <UserIcon className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                    <span className="truncate font-medium text-[11px]">
+                      {activeUser?.displayName || 'ForgeBox'}
+                    </span>
+                  </div>
+                  <select
+                    value={activeRole}
+                    onChange={(e) => handleRoleSwitch(e.target.value)}
+                    title={`AUTH_MODE=${authSession?.authMode || 'none'} — RBAC Role`}
+                    className={`px-1 py-0.5 rounded text-[10px] font-semibold outline-none cursor-pointer ${
+                      darkMode ? 'bg-slate-900 text-sky-400 border border-slate-700' : 'bg-white text-sky-700 border border-slate-200'
+                    }`}
+                  >
+                    <option value="admin">admin</option>
+                    <option value="data-engineer">engineer</option>
+                    <option value="analyst">analyst</option>
+                    <option value="viewer">viewer</option>
+                  </select>
                 </div>
               </div>
             </>
@@ -888,6 +977,45 @@ export function App() {
           }}
           onCreated={refreshConnections}
         />
+      )}
+
+      {showAuthModal && authSession && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div
+            className={`w-full max-w-md rounded-xl border p-5 space-y-4 shadow-2xl text-xs ${borderCls} ${
+              darkMode ? 'bg-slate-900 text-slate-100' : 'bg-white text-slate-900'
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <div className="font-bold text-sm">
+                ForgeBox Enterprise Sign-In ({authSession.authMode.toUpperCase()})
+              </div>
+              <button
+                onClick={() => setShowAuthModal(false)}
+                className="p-1 rounded hover:bg-slate-500/15 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-slate-500">
+              Select an authenticated enterprise workspace profile to issue a scoped RBAC session token.
+            </p>
+            <div className="space-y-2">
+              {authSession.availableRoles.map((r) => (
+                <button
+                  key={r.userId}
+                  onClick={() => handleRoleSwitch(r.role)}
+                  className={`w-full flex items-center justify-between px-3 py-2 rounded-lg border cursor-pointer ${borderCls} hover:border-sky-500`}
+                >
+                  <span className="font-semibold">{r.displayName}</span>
+                  <span className="px-2 py-0.5 rounded bg-sky-500/10 text-sky-600 dark:text-sky-400 font-mono text-[10px]">
+                    {r.role}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img" aria-label="Amazon S3">
+  <path d="M5 6.8L7.2 19H16.8L19 6.8H5Z" fill="#DCFCE7" stroke="#569A31" stroke-width="2" stroke-linejoin="round"/>
+  <ellipse cx="12" cy="6.8" rx="7" ry="2.3" fill="#569A31"/>
+  <path d="M8.5 11.5H15.5" stroke="#569A31" stroke-width="1.6" stroke-linecap="round"/>
+</svg>

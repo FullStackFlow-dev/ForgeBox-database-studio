@@ -15,14 +15,11 @@ export const DataPreparationView: React.FC<DataPreparationViewProps> = ({
   darkMode,
   onDatasetCommitted,
 }) => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [connectionId, setConnectionId] = useState(connections[0]?.id || '');
   const [schemas, setSchemas] = useState<NavigatorSchema[]>([]);
   const [selectedTable, setSelectedTable] = useState('');
-  const [transforms, setTransforms] = useState<EtlTransformStep[]>([
-    { id: 'prep-1', kind: 'trim', label: 'Trim leading/trailing whitespace' },
-    { id: 'prep-2', kind: 'deduplicate', label: 'Remove duplicate rows' },
-  ]);
+  const [transforms, setTransforms] = useState<EtlTransformStep[]>([]);
   const [newStepKind, setNewStepKind] = useState<EtlTransformStep['kind']>('drop_nulls');
   const [newStepCol, setNewStepCol] = useState('');
   const [targetTableName, setTargetTableName] = useState('');
@@ -41,8 +38,6 @@ export const DataPreparationView: React.FC<DataPreparationViewProps> = ({
         setSchemas(res.schemas);
         const first = res.schemas[0]?.tables[0];
         if (first) {
-          setSelectedTable(`${first.schema}.${first.name}`);
-          setTargetTableName(`${first.name}_CLEANED`);
           setNewStepCol(first.columns[0]?.name || '');
         }
       })
@@ -164,10 +159,13 @@ export const DataPreparationView: React.FC<DataPreparationViewProps> = ({
                 onChange={(e) => {
                   setSelectedTable(e.target.value);
                   const found = allTables.find((t) => `${t.schema}.${t.name}` === e.target.value);
-                  if (found) setTargetTableName(`${found.name}_CLEANED`);
+                  if (found) setNewStepCol(found.columns[0]?.name || '');
                 }}
                 className={`w-full ${inputCls}`}
               >
+                <option value="">
+                  {lang === 'fr' ? '-- Sélectionner une table source --' : '-- Select a source table --'}
+                </option>
                 {allTables.map((tbl) => (
                   <option key={`${tbl.schema}.${tbl.name}`} value={`${tbl.schema}.${tbl.name}`}>
                     {tbl.schema}.{tbl.name} ({tbl.rowCount})
@@ -178,10 +176,26 @@ export const DataPreparationView: React.FC<DataPreparationViewProps> = ({
           </div>
 
           <div className={`pt-3 border-t space-y-2 ${borderCls}`}>
-            <span className="font-semibold text-slate-500 flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-sky-500" />
-              {t('mod.prep.steps')} ({transforms.length})
-            </span>
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-slate-500 flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-sky-500" />
+                {t('mod.prep.steps')} ({transforms.length})
+              </span>
+              {transforms.length === 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setTransforms([
+                      { id: `prep-${Date.now()}-1`, kind: 'trim', label: 'Trim leading/trailing whitespace' },
+                      { id: `prep-${Date.now()}-2`, kind: 'deduplicate', label: 'Remove duplicate rows' },
+                    ])
+                  }
+                  className="text-[11px] text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                >
+                  {lang === 'fr' ? 'Insérer un exemple' : 'Insert example'}
+                </button>
+              )}
+            </div>
             <div className="space-y-1.5">
               {transforms.map((step, i) => (
                 <div
@@ -245,13 +259,19 @@ export const DataPreparationView: React.FC<DataPreparationViewProps> = ({
               <input
                 value={targetTableName}
                 onChange={(e) => setTargetTableName(e.target.value)}
+                placeholder={
+                  lang === 'fr'
+                    ? 'Nom de la table cible en snake_case (ex. : dataset_cleaned)'
+                    : 'Target table name in snake_case (e.g. dataset_cleaned)'
+                }
                 className={`w-full ${inputCls}`}
               />
             </label>
             <button
               type="button"
               onClick={handleCommit}
-              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-semibold cursor-pointer"
+              disabled={!currentTbl || !targetTableName.trim()}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white font-semibold cursor-pointer"
             >
               <Save className="w-3.5 h-3.5" />
               {t('mod.prep.save')}

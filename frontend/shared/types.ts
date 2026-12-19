@@ -36,15 +36,30 @@ export interface ColumnDefinition {
   foreignKey?: { table: string; column: string };
   defaultValue?: string | number | boolean | null;
   description?: string;
+  tags?: string[];
 }
+
+export type TableFormat = 'STANDARD' | 'DELTA_LAKE' | 'APACHE_ICEBERG';
 
 export interface TableData {
   name: string;
   schema: string;
   type: 'TABLE' | 'VIEW' | 'MATERIALIZED_VIEW';
+  format?: TableFormat;
+  version?: number;
   description?: string;
   columns: ColumnDefinition[];
   rows: Record<string, unknown>[];
+}
+
+export interface LakehouseSnapshot {
+  version: number;
+  timestamp: string;
+  operation: 'WRITE' | 'MERGE' | 'CLONE' | 'TIME_TRAVEL' | 'SCHEMA_EVOLUTION';
+  rowCount: number;
+  format: TableFormat;
+  summary: string;
+  rows?: Record<string, unknown>[];
 }
 
 export interface DatabaseRoutineObject {
@@ -84,6 +99,22 @@ export interface ConnectionConfig {
   description?: string;
   defaultSchema: string;
   createdAt: string;
+}
+
+export type WarehouseSize = 'XS' | 'S' | 'M' | 'L' | 'XL';
+
+export interface ComputeWarehouse {
+  id: string;
+  name: string;
+  size: WarehouseSize;
+  maxConcurrency: number;
+  statementTimeoutMs: number;
+  maxRows: number;
+  runningQueries: number;
+  queueCount: number;
+  creditsPerHour: number;
+  autoSuspendMinutes: number;
+  status: 'RUNNING' | 'SUSPENDED';
 }
 
 export interface MirahTargetConfig {
@@ -132,6 +163,7 @@ export interface SQLResultColumn {
   required: boolean;
   primaryKey?: boolean;
   readOnly: boolean;
+  masked?: boolean;
 }
 
 export interface SQLResultSet {
@@ -152,13 +184,6 @@ export interface SQLQueryResult {
   resultSet?: SQLResultSet;
 }
 
-export interface SQLExecuteInfo {
-  statusMessage: string;
-  duration: number;
-  results: SQLQueryResult[];
-  error?: string;
-}
-
 export interface ExplainPlanNode {
   id: string;
   operation: string;
@@ -169,6 +194,20 @@ export interface ExplainPlanNode {
   detail: string;
 }
 
+export interface SQLExecuteInfo {
+  executionId?: string;
+  statusMessage: string;
+  duration: number;
+  results: SQLQueryResult[];
+  error?: string;
+  cancelled?: boolean;
+  warehouseId?: string;
+  warehouseName?: string;
+  bytesScanned?: number;
+  maskedColumns?: string[];
+  explainNodes?: ExplainPlanNode[];
+}
+
 export interface SqlHistoryEntry {
   id: string;
   connectionId: string;
@@ -177,6 +216,11 @@ export interface SqlHistoryEntry {
   executedAt: string;
   durationMs: number;
   rowCount: number;
+  bytesScanned?: number;
+  status?: 'SUCCESS' | 'ERROR' | 'CANCELLED';
+  warehouseId?: string;
+  warehouseName?: string;
+  explainNodes?: ExplainPlanNode[];
   favorite: boolean;
   error?: string;
 }
@@ -205,6 +249,29 @@ export interface UserProfile {
   lastLogin?: string;
 }
 
+export type AuthMode = 'none' | 'local' | 'oidc';
+
+export interface RbacPolicy {
+  role: string;
+  allowedConnections: string[]; // ['*'] or list of connection IDs
+  allowedSchemas: string[]; // ['*'] or list of schema names
+  canUnmaskPii: boolean;
+  canExecuteWrite: boolean;
+  canManageAdmin: boolean;
+}
+
+export interface AuthSessionState {
+  authMode: AuthMode;
+  activeUser: UserProfile;
+  availableRoles: Array<{
+    userId: string;
+    displayName: string;
+    role: string;
+    teams: string[];
+  }>;
+  rbacPolicies: RbacPolicy[];
+}
+
 export interface ServerConfiguration {
   serverName: string;
   version: string;
@@ -216,6 +283,7 @@ export interface ServerConfiguration {
   sqlMaxRunningQueries: number;
   theme: 'light' | 'dark' | 'system';
   language: string;
+  authMode?: AuthMode;
   authProviders?: {
     rbac: boolean;
     ldap: boolean;
@@ -230,6 +298,8 @@ export interface TableDetailsResponse {
   schema: string;
   tableName: string;
   type: 'TABLE' | 'VIEW' | 'MATERIALIZED_VIEW';
+  format?: TableFormat;
+  version?: number;
   rowCount: number;
   columns: ColumnDefinition[];
   ddl: string;
@@ -243,15 +313,51 @@ export interface EtlTransformStep {
   label: string;
 }
 
+export interface EtlDagTask {
+  id: string;
+  name: string;
+  sql: string;
+  dependsOn: string[];
+  params?: Record<string, string>;
+  retries: number;
+  timeoutSec: number;
+  status?: 'PENDING' | 'RUNNING' | 'SUCCESS' | 'ERROR';
+  lastDurationMs?: number;
+}
+
+export interface EtlRunLogEntry {
+  timestamp: string;
+  taskId: string;
+  level: 'INFO' | 'WARN' | 'ERROR';
+  message: string;
+}
+
 export interface EtlPipeline {
   id: string;
   name: string;
   sourceConnectionId: string;
   sourceSql: string;
   transforms: EtlTransformStep[];
-  destinationType: 'SQL_TABLE' | 'S3' | 'AZURE_STORAGE' | 'GOOGLE_STORAGE' | 'REST_API';
+  destinationType:
+    | 'SQL_TABLE'
+    | 'DELTA_LAKE'
+    | 'APACHE_ICEBERG'
+    | 'S3'
+    | 'AZURE_STORAGE'
+    | 'GOOGLE_STORAGE'
+    | 'REST_API';
   destinationConnectionId?: string;
   destinationTarget: string;
+  triggerType?: 'manual' | 'cron';
+  scheduleCron?: string;
+  maxRetries?: number;
+  tasks?: EtlDagTask[];
+  structuredLogs?: EtlRunLogEntry[];
+  schemaEvolutionPreview?: Array<{
+    column: string;
+    change: 'ADDED' | 'MODIFIED' | 'UNCHANGED';
+    typeName: string;
+  }>;
   lastRunAt?: string;
   lastStatus?: 'SUCCESS' | 'ERROR';
   lastRowsProcessed?: number;
@@ -264,13 +370,66 @@ export interface DataCatalogEntry {
   connectionName: string;
   schema: string;
   tableName: string;
+  format?: TableFormat;
   classification: 'Public' | 'Internal' | 'Confidential' | 'Restricted (PII)';
   owner: string;
   domain: string;
   glossaryTerm: string;
   description: string;
+  tags?: string[];
+  columnsSummary?: string[];
   rowCount: number;
   columnCount: number;
+}
+
+export interface ColumnProfile {
+  columnName: string;
+  typeName: string;
+  dataKind: string;
+  nullCount: number;
+  nullPercent: number;
+  distinctCount: number;
+  minValue: string | number | null;
+  maxValue: string | number | null;
+  topValues: Array<{ value: string; count: number }>;
+  tags: string[];
+  piiDetected: boolean;
+}
+
+export interface DatasetProfileResponse {
+  connectionId: string;
+  schema: string;
+  tableName: string;
+  format: TableFormat;
+  version: number;
+  rowCount: number;
+  columns: ColumnProfile[];
+}
+
+export interface LineageNode {
+  id: string;
+  label: string;
+  kind: 'SOURCE_TABLE' | 'TRANSFORM' | 'TARGET_TABLE';
+  schema?: string;
+  connectionName?: string;
+  columns?: string[];
+}
+
+export interface LineageEdge {
+  id: string;
+  from: string;
+  to: string;
+  columnMappings: Array<{
+    sourceColumn: string;
+    targetColumn: string;
+    expression?: string;
+  }>;
+  sourceName: string;
+}
+
+export interface LineageGraphResponse {
+  nodes: LineageNode[];
+  edges: LineageEdge[];
 }
 
 export interface GlossaryTerm {
@@ -295,13 +454,52 @@ export interface DataQualityReport {
   issues: string[];
 }
 
+export type DataQualityRuleKind = 'UNIQUE' | 'NOT_NULL' | 'RANGE' | 'REGEX' | 'FRESHNESS';
+
+export interface DataQualityRule {
+  id: string;
+  name: string;
+  connectionId: string;
+  schema: string;
+  tableName: string;
+  columnName?: string;
+  ruleKind: DataQualityRuleKind;
+  config: {
+    min?: number;
+    max?: number;
+    pattern?: string;
+    maxAgeHours?: number;
+  };
+  severity: 'CRITICAL' | 'WARNING';
+  enabled: boolean;
+  lastStatus?: 'PASS' | 'FAIL';
+  lastScore?: number;
+  lastRunAt?: string;
+  lastMessage?: string;
+}
+
+export interface QualityRunHistoryItem {
+  id: string;
+  ruleId: string;
+  ruleName: string;
+  tableName: string;
+  executedAt: string;
+  status: 'PASS' | 'FAIL';
+  complianceScore: number;
+  failedRows: number;
+  message: string;
+}
+
 export interface AuditLogEntry {
   id: string;
   timestamp: string;
   actor: string;
-  category: 'CONNECTION' | 'QUERY' | 'MODIFICATION' | 'ETL' | 'ADMIN' | 'IMPORT';
+  role?: string;
+  category: 'CONNECTION' | 'QUERY' | 'MODIFICATION' | 'ETL' | 'ADMIN' | 'IMPORT' | 'LAKEHOUSE' | 'GOVERNANCE';
   action: string;
   target: string;
+  source?: string;
+  maskedColumns?: string[];
   status: 'SUCCESS' | 'ERROR';
   durationMs?: number;
 }
@@ -328,3 +526,14 @@ export interface MonitoringSnapshot {
   etlRunsCount: number;
   recentLogs: AuditLogEntry[];
 }
+
+export type AiTaskKind =
+  | 'generate_sql'
+  | 'optimize_sql'
+  | 'explain_sql'
+  | 'document_sql'
+  | 'generate_ddl'
+  | 'analyze_explain_plan'
+  | 'generate_quality_tests'
+  | 'detect_antipatterns'
+  | 'translate_dialect';

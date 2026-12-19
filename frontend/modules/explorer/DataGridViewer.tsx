@@ -4,6 +4,7 @@ import {
   ArrowUp,
   ArrowUpDown,
   KeyRound,
+  Lock,
   Plus,
   Search,
   Send,
@@ -389,6 +390,11 @@ export const DataGridViewer: React.FC<DataGridViewerProps> = ({
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 font-sans">
                       {col.primaryKey && <KeyRound className="w-3 h-3 text-amber-500 shrink-0" />}
+                      {col.masked && (
+                        <span title="Masked by Dynamic RBAC PII Policy">
+                          <Lock className="w-3 h-3 text-rose-500 shrink-0" />
+                        </span>
+                      )}
                       <span className="font-semibold">{col.label || col.name}</span>
                       <span className="text-[10px] font-normal text-slate-400">
                         {col.typeName}

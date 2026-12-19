@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { AlertCircle, ArrowUpRight, Sparkles } from 'lucide-react';
-import type { ConnectionConfig } from '../../shared/types';
+import type { AiTaskKind, ConnectionConfig } from '../../shared/types';
 import { api } from '../../services/api/client';
 import { useI18n } from '../../shared/i18n';
 
@@ -10,34 +10,106 @@ interface AiAssistantViewProps {
   onOpenSql: (connectionId: string, sql: string, title?: string) => void;
 }
 
-type TaskId = 'generate_sql' | 'optimize_sql' | 'explain_sql' | 'document_sql' | 'generate_ddl';
-
-const TASKS: Array<{ id: TaskId; label: string; placeholder: string }> = [
+const TASKS: Array<{
+  id: AiTaskKind;
+  label: string;
+  labelFr: string;
+  placeholder: string;
+  placeholderFr: string;
+  example: string;
+  exampleFr: string;
+}> = [
   {
     id: 'generate_sql',
     label: 'Generate SQL',
-    placeholder: 'e.g. Top 5 customers by total invoice revenue in Senegal and Ivory Coast',
+    labelFr: 'Générer SQL',
+    placeholder: 'Describe the query you want to generate...',
+    placeholderFr: 'Décrivez la requête SQL à générer...',
+    example: 'Top 5 customers by total invoice revenue in Senegal and Ivory Coast',
+    exampleFr: 'Top 5 des clients par chiffre d’affaires facturé au Sénégal et en Côte d’Ivoire',
   },
   {
     id: 'optimize_sql',
     label: 'Optimize SQL',
+    labelFr: 'Optimiser SQL',
     placeholder: 'Paste a slow SQL query to analyze indexes, joins, and predicates...',
+    placeholderFr: 'Collez une requête SQL lente pour analyser index, jointures et prédicats...',
+    example: 'SELECT * FROM ORDERS o JOIN CUSTOMERS c ON o.CUSTOMER_ID = c.ID WHERE LOWER(c.EMAIL) LIKE \'%@domain.com\';',
+    exampleFr: 'SELECT * FROM ORDERS o JOIN CUSTOMERS c ON o.CUSTOMER_ID = c.ID WHERE LOWER(c.EMAIL) LIKE \'%@domain.com\';',
+  },
+  {
+    id: 'analyze_explain_plan',
+    label: 'Explain Plan Advisor',
+    labelFr: 'Analyse Plan EXPLAIN',
+    placeholder: 'Paste SQL or an EXPLAIN output to receive indexing recommendations...',
+    placeholderFr: 'Collez une requête ou un plan EXPLAIN pour obtenir des recommandations d’indexation...',
+    example: 'EXPLAIN ANALYZE SELECT region, SUM(amount) FROM ledger_entries GROUP BY region;',
+    exampleFr: 'EXPLAIN ANALYZE SELECT region, SUM(amount) FROM ledger_entries GROUP BY region;',
+  },
+  {
+    id: 'detect_antipatterns',
+    label: 'Anti-Patterns Audit',
+    labelFr: 'Audit Anti-Patterns',
+    placeholder: 'Paste SQL to audit anti-patterns (SELECT *, cartesian joins, missing filters)...',
+    placeholderFr: 'Collez du SQL pour détecter les anti-patterns (SELECT *, jointures cartésiennes...)...',
+    example: 'SELECT * FROM invoices, customers WHERE status != \'CANCELLED\';',
+    exampleFr: 'SELECT * FROM invoices, customers WHERE status != \'CANCELLED\';',
+  },
+  {
+    id: 'generate_quality_tests',
+    label: 'Quality Tests',
+    labelFr: 'Tests Qualité',
+    placeholder: 'Enter table name or DDL/SQL to generate NOT NULL, UNIQUE, and RANGE assertions...',
+    placeholderFr: 'Indiquez une table ou un DDL pour générer des assertions NOT NULL, UNIQUE, RANGE...',
+    example: 'CREATE TABLE transactions (id UUID PRIMARY KEY, amount NUMERIC(12,2), currency VARCHAR(3), created_at TIMESTAMP);',
+    exampleFr: 'CREATE TABLE transactions (id UUID PRIMARY KEY, amount NUMERIC(12,2), currency VARCHAR(3), created_at TIMESTAMP);',
+  },
+  {
+    id: 'translate_dialect',
+    label: 'Translate Dialect',
+    labelFr: 'Traduire Dialecte',
+    placeholder: 'Paste SQL from the source engine to transpile cleanly...',
+    placeholderFr: 'Collez le SQL source à convertir vers le dialecte cible...',
+    example: 'SELECT NVL(account_name, \'N/A\'), SYSDATE FROM DUAL WHERE ROWNUM <= 10;',
+    exampleFr: 'SELECT NVL(account_name, \'N/A\'), SYSDATE FROM DUAL WHERE ROWNUM <= 10;',
   },
   {
     id: 'explain_sql',
     label: 'Explain SQL',
-    placeholder: 'Paste any complex SQL query or stored procedure to get a step-by-step explanation...',
+    labelFr: 'Expliquer SQL',
+    placeholder: 'Paste a complex SQL query or procedure to get a step-by-step explanation...',
+    placeholderFr: 'Collez une requête SQL ou procédure complexe pour obtenir une explication détaillée...',
+    example: 'WITH ranked AS (SELECT id, total, ROW_NUMBER() OVER (PARTITION BY country ORDER BY total DESC) rn FROM sales) SELECT * FROM ranked WHERE rn <= 3;',
+    exampleFr: 'WITH ranked AS (SELECT id, total, ROW_NUMBER() OVER (PARTITION BY country ORDER BY total DESC) rn FROM sales) SELECT * FROM ranked WHERE rn <= 3;',
   },
   {
     id: 'document_sql',
     label: 'Document SQL',
-    placeholder: 'Paste SQL script to generate technical documentation and column lineage notes...',
+    labelFr: 'Documenter SQL',
+    placeholder: 'Paste SQL script to generate technical documentation and lineage notes...',
+    placeholderFr: 'Collez un script SQL pour générer la documentation technique et le lignage...',
+    example: 'CREATE VIEW v_monthly_revenue AS SELECT DATE_TRUNC(\'month\', paid_at) AS month, SUM(amount) AS revenue FROM payments GROUP BY 1;',
+    exampleFr: 'CREATE VIEW v_monthly_revenue AS SELECT DATE_TRUNC(\'month\', paid_at) AS month, SUM(amount) AS revenue FROM payments GROUP BY 1;',
   },
   {
     id: 'generate_ddl',
     label: 'Generate DDL',
-    placeholder: 'e.g. Design a normalized mobile money transactions schema with ledger entries and indexes',
+    labelFr: 'Générer DDL',
+    placeholder: 'Describe the table schema, constraints, and indexes to create...',
+    placeholderFr: 'Décrivez le schéma de table, les contraintes et les index à créer...',
+    example: 'Design a normalized mobile money transactions schema with ledger entries and indexes',
+    exampleFr: 'Concevoir un schéma normalisé de transactions mobile money avec écritures comptables et index',
   },
+];
+
+const DIALECTS = [
+  'PostgreSQL',
+  'Snowflake',
+  'Databricks Spark SQL',
+  'BigQuery',
+  'Oracle SQL',
+  'SQL Server (T-SQL)',
+  'MySQL',
 ];
 
 export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
@@ -45,9 +117,10 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
   darkMode,
   onOpenSql,
 }) => {
-  const { t } = useI18n();
-  const [task, setTask] = useState<TaskId>('generate_sql');
+  const { t, lang } = useI18n();
+  const [task, setTask] = useState<AiTaskKind>('generate_sql');
   const [connectionId, setConnectionId] = useState(connections[0]?.id || '');
+  const [sourceDialect, setSourceDialect] = useState('Oracle SQL');
   const [dialect, setDialect] = useState('PostgreSQL');
   const [prompt, setPrompt] = useState('');
   const [loading, setLoading] = useState(false);
@@ -65,6 +138,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
         task,
         prompt,
         dialect,
+        sourceDialect: task === 'translate_dialect' ? sourceDialect : undefined,
         connectionId: connectionId || undefined,
       });
       setOutput(res.text);
@@ -115,12 +189,12 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                     : `${borderCls} text-slate-500`
                 }`}
               >
-                {tsk.label}
+                {lang === 'fr' ? tsk.labelFr : tsk.label}
               </button>
             ))}
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className={`grid gap-3 ${task === 'translate_dialect' ? 'grid-cols-3' : 'grid-cols-2'}`}>
             <label className="space-y-1">
               <span className="font-medium text-slate-500">{t('mod.ai.ctx_conn')}</span>
               <select
@@ -136,31 +210,64 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                 ))}
               </select>
             </label>
+            {task === 'translate_dialect' && (
+              <label className="space-y-1">
+                <span className="font-medium text-slate-500">Source Dialect</span>
+                <select
+                  value={sourceDialect}
+                  onChange={(e) => setSourceDialect(e.target.value)}
+                  className={`w-full ${inputCls}`}
+                >
+                  {DIALECTS.map((d) => (
+                    <option key={d} value={d}>
+                      {d}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <label className="space-y-1">
-              <span className="font-medium text-slate-500">{t('mod.ai.dialect')}</span>
+              <span className="font-medium text-slate-500">
+                {task === 'translate_dialect' ? 'Target Dialect' : t('mod.ai.dialect')}
+              </span>
               <select
                 value={dialect}
                 onChange={(e) => setDialect(e.target.value)}
                 className={`w-full ${inputCls}`}
               >
-                <option value="PostgreSQL">PostgreSQL</option>
-                <option value="Oracle SQL">Oracle SQL</option>
-                <option value="SQL Server (T-SQL)">SQL Server (T-SQL)</option>
-                <option value="MySQL">MySQL</option>
-                <option value="Snowflake">Snowflake</option>
-                <option value="BigQuery">BigQuery</option>
+                {DIALECTS.map((d) => (
+                  <option key={d} value={d}>
+                    {d}
+                  </option>
+                ))}
               </select>
             </label>
           </div>
 
-          <textarea
-            value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
-            rows={8}
-            placeholder={currentTask.placeholder}
-            className={`w-full font-mono text-xs ${inputCls}`}
-            required
-          />
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-500">
+                {lang === 'fr'
+                  ? 'Saisissez votre instruction ou requête SQL ci-dessous.'
+                  : 'Enter your instruction or SQL query below.'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setPrompt(lang === 'fr' ? currentTask.exampleFr : currentTask.example)}
+                className={`px-2 py-0.5 rounded border text-[11px] font-medium cursor-pointer ${borderCls} hover:bg-slate-500/10`}
+              >
+                {lang === 'fr' ? 'Insérer un exemple' : 'Insert example'}
+              </button>
+            </div>
+            <textarea
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+              rows={8}
+              placeholder={lang === 'fr' ? currentTask.placeholderFr : currentTask.placeholder}
+              className={`w-full font-mono text-xs ${inputCls}`}
+              required
+            />
+          </div>
 
           <button
             type="submit"
@@ -168,7 +275,9 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
             className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white font-semibold cursor-pointer"
           >
             <Sparkles className="w-4 h-4" />
-            {loading ? t('mod.ai.analyzing') : `${t('mod.ai.run')} — ${currentTask.label}`}
+            {loading
+              ? t('mod.ai.analyzing')
+              : `${t('mod.ai.run')} — ${lang === 'fr' ? currentTask.labelFr : currentTask.label}`}
           </button>
 
           {error && (

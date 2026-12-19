@@ -381,6 +381,22 @@ export const CONNECTOR_REGISTRY: ConnectorSpec[] = [
   // Cloud Providers & Managed Cloud DBs
   // ========================
   {
+    id: 'aws_rds',
+    name: 'AWS RDS',
+    shortName: 'RDS',
+    typeLabel: 'Managed Cloud Database',
+    description: 'Amazon RDS (PostgreSQL / MySQL / Oracle)',
+    category: 'Cloud',
+    primaryColor: '#2563EB',
+    secondaryColor: '#FF9900',
+    logo_light: 'aws-rds-light',
+    logo_dark: 'aws-rds-dark',
+    documentation_url: 'https://docs.aws.amazon.com/rds/',
+    driver_url: 'https://aws.amazon.com/rds/',
+    version: '2.28',
+    driverId: 'cloud:aws_rds',
+  },
+  {
     id: 'aws',
     name: 'Amazon Web Services (AWS)',
     shortName: 'AWS',
@@ -394,8 +410,23 @@ export const CONNECTOR_REGISTRY: ConnectorSpec[] = [
     documentation_url: 'https://docs.aws.amazon.com/',
     driver_url: 'https://aws.amazon.com/sdk-for-java/',
     version: '2.28',
-    driverId: 'cloud:aws_rds',
     services: ['RDS', 'Aurora', 'Redshift', 'DynamoDB', 'S3', 'Glue', 'Athena'],
+  },
+  {
+    id: 'azure_sql',
+    name: 'Azure SQL',
+    shortName: 'AzSQL',
+    typeLabel: 'Managed Cloud Database',
+    description: 'Microsoft Azure SQL Database',
+    category: 'Cloud',
+    primaryColor: '#0078D4',
+    secondaryColor: '#38BDF8',
+    logo_light: 'azure-sql-light',
+    logo_dark: 'azure-sql-dark',
+    documentation_url: 'https://learn.microsoft.com/en-us/azure/azure-sql/',
+    driver_url: 'https://learn.microsoft.com/en-us/sql/connect/jdbc/',
+    version: '12.6',
+    driverId: 'cloud:azure_sql',
   },
   {
     id: 'azure',
@@ -411,7 +442,6 @@ export const CONNECTOR_REGISTRY: ConnectorSpec[] = [
     documentation_url: 'https://learn.microsoft.com/en-us/azure/',
     driver_url: 'https://learn.microsoft.com/en-us/azure/developer/java/',
     version: '2025',
-    driverId: 'cloud:azure_sql',
     services: ['Azure SQL', 'Azure PostgreSQL', 'Synapse', 'Data Factory', 'Blob Storage'],
   },
   {
@@ -423,12 +453,28 @@ export const CONNECTOR_REGISTRY: ConnectorSpec[] = [
     category: 'Cloud',
     primaryColor: '#1D4ED8',
     secondaryColor: '#60A5FA',
-    logo_light: 'azure-light',
-    logo_dark: 'azure-dark',
+    logo_light: 'azure-postgres-light',
+    logo_dark: 'azure-postgres-dark',
     documentation_url: 'https://learn.microsoft.com/en-us/azure/postgresql/',
     driver_url: 'https://jdbc.postgresql.org/',
     version: '16.4',
     driverId: 'cloud:azure_postgres',
+  },
+  {
+    id: 'gcp_sql',
+    name: 'Google Cloud SQL',
+    shortName: 'CloudSQL',
+    typeLabel: 'Managed Cloud Database',
+    description: 'Google Cloud SQL managed instance (PostgreSQL / MySQL / SQL Server)',
+    category: 'Cloud',
+    primaryColor: '#4285F4',
+    secondaryColor: '#34A853',
+    logo_light: 'gcp-sql-light',
+    logo_dark: 'gcp-sql-dark',
+    documentation_url: 'https://cloud.google.com/sql/docs',
+    driver_url: 'https://cloud.google.com/sql/docs/postgres/connect-connectors',
+    version: '2.1',
+    driverId: 'cloud:gcp_sql',
   },
   {
     id: 'gcp',
@@ -444,7 +490,6 @@ export const CONNECTOR_REGISTRY: ConnectorSpec[] = [
     documentation_url: 'https://cloud.google.com/docs',
     driver_url: 'https://cloud.google.com/sql/docs/postgres/connect-connectors',
     version: '2.1',
-    driverId: 'cloud:gcp_sql',
     services: ['Cloud SQL', 'BigQuery', 'Dataflow', 'Dataproc', 'Cloud Storage'],
   },
   {
@@ -931,7 +976,8 @@ export function resolveConnectorForDriver(driverId?: string, nameHint?: string):
     if (lower.includes('postgres')) return getConnectorById('postgresql')!;
     if (lower.includes('oracle') && lower.includes('oci')) return getConnectorById('oci')!;
     if (lower.includes('oracle')) return getConnectorById('oracle')!;
-    if (lower.includes('sqlserver') && lower.includes('azure')) return getConnectorById('azure')!;
+    if (lower.includes('sqlserver') && lower.includes('azure')) return getConnectorById('azure_sql')!;
+    if (lower.includes('azure_sql')) return getConnectorById('azure_sql')!;
     if (lower.includes('sqlserver')) return getConnectorById('sqlserver')!;
     if (lower.includes('mariadb')) return getConnectorById('mariadb')!;
     if (lower.includes('mysql')) return getConnectorById('mysql')!;
@@ -946,8 +992,8 @@ export function resolveConnectorForDriver(driverId?: string, nameHint?: string):
     if (lower.includes('neo4j')) return getConnectorById('neo4j')!;
     if (lower.includes('couchbase')) return getConnectorById('couchbase')!;
     if (lower.includes('dynamodb')) return getConnectorById('dynamodb')!;
-    if (lower.includes('aws_rds') || lower.includes('rds')) return getConnectorById('aws')!;
-    if (lower.includes('gcp_sql') || lower.includes('google.cloud.sql')) return getConnectorById('gcp')!;
+    if (lower.includes('aws_rds') || lower.includes('rds')) return getConnectorById('aws_rds')!;
+    if (lower.includes('gcp_sql') || lower.includes('google.cloud.sql')) return getConnectorById('gcp_sql')!;
     if (lower.includes('databricks')) return getConnectorById('databricks')!;
     if (lower.includes('bigquery')) return getConnectorById('bigquery')!;
     if (lower.includes('redshift')) return getConnectorById('redshift')!;

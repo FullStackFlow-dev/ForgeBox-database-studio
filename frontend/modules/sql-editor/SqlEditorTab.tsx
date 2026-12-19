@@ -3,17 +3,24 @@ import {
   Activity,
   AlertCircle,
   CheckCircle2,
+  Cpu,
   Database,
   Eraser,
+  GitCompare,
   GripHorizontal,
   History,
+  Lock,
   Play,
+  RotateCcw,
   Save,
   Sparkles,
+  Square,
   Star,
+  Wand2,
   Zap,
 } from 'lucide-react';
 import type {
+  ComputeWarehouse,
   ConnectionConfig,
   ExplainPlanNode,
   SQLExecuteInfo,
@@ -51,6 +58,56 @@ const SAMPLE_SNIPPETS = [
   },
 ];
 
+function formatSqlClient(sql: string): string {
+  const majorClauses = [
+    'SELECT',
+    'FROM',
+    'INNER JOIN',
+    'LEFT JOIN',
+    'RIGHT JOIN',
+    'FULL JOIN',
+    'JOIN',
+    'WHERE',
+    'GROUP BY',
+    'HAVING',
+    'ORDER BY',
+    'LIMIT',
+    'OFFSET',
+    'UNION ALL',
+    'UNION',
+    'INSERT INTO',
+    'VALUES',
+    'UPDATE',
+    'SET',
+    'DELETE FROM',
+  ];
+  let out = sql.replace(/\r\n/g, '\n').trim();
+  if (!out) return '';
+  out = out.replace(/[ \t]+/g, ' ');
+  for (const kw of majorClauses) {
+    const re = new RegExp(`\\s+(${kw.replace(/\s+/g, '\\s+')})\\b`, 'gi');
+    out = out.replace(re, `\n${kw}`);
+  }
+  out = out
+    .replace(/\b(AND|OR)\b/gi, (m) => m.toUpperCase())
+    .replace(
+      /\b(select|from|where|join|on|group by|order by|having|limit|offset|as|distinct|desc|asc)\b/gi,
+      (m) => m.toUpperCase(),
+    );
+  return out
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join('\n');
+}
+
+function formatBytes(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
   title,
   initialSql,
@@ -59,15 +116,18 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
   darkMode,
   onSaveScript,
 }) => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [sql, setSql] = useState(initialSql);
   const [connectionId, setConnectionId] = useState(
     initialConnectionId || connections[0]?.id || '',
   );
+  const [warehouses, setWarehouses] = useState<ComputeWarehouse[]>([]);
+  const [warehouseId, setWarehouseId] = useState<string>('wh-analytics-xs');
   const [executing, setExecuting] = useState(false);
   const [execInfo, setExecInfo] = useState<SQLExecuteInfo | null>(null);
   const [explainNodes, setExplainNodes] = useState<ExplainPlanNode[] | null>(null);
   const [historyList, setHistoryList] = useState<SqlHistoryEntry[]>([]);
+  const [comparePlanIds, setComparePlanIds] = useState<string[]>([]);
   const [bottomMode, setBottomMode] = useState<'results' | 'explain' | 'history'>('results');
   const [activeResultIdx, setActiveResultIdx] = useState(0);
   const [savingName, setSavingName] = useState<string | null>(null);
@@ -78,6 +138,8 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
   });
   const [isDraggingSplit, setIsDraggingSplit] = useState(false);
   const splitContainerRef = useRef<HTMLDivElement>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const activeExecutionIdRef = useRef<string | null>(null);
 
   const updateSplitFromClientY = useCallback((clientY: number) => {
     const container = splitContainerRef.current;
@@ -118,6 +180,16 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
   }, [isDraggingSplit, updateSplitFromClientY]);
 
   useEffect(() => {
+    api
+      .getComputeWarehouses()
+      .then((res) => {
+        setWarehouses(res.warehouses);
+        if (res.warehouses[0]) setWarehouseId(res.warehouses[0].id);
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
     if (!connectionId) {
       setSchemas([]);
       return;
@@ -137,26 +209,67 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
     }
   }, []);
 
-  async function runQuery(customSql?: string) {
+  useEffect(() => {
+    loadHistory();
+  }, [loadHistory]);
+
+  const activeWarehouse = warehouses.find((w) => w.id === warehouseId);
+
+  async function runQuery(customSql?: string, targetConnId?: string) {
     const targetSql = (customSql ?? sql).trim();
-    if (!connectionId || !targetSql) return;
+    const cid = targetConnId || connectionId;
+    if (!cid || !targetSql) return;
+    const controller = new AbortController();
+    const executionId = `exec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    abortControllerRef.current = controller;
+    activeExecutionIdRef.current = executionId;
+
     setExecuting(true);
     setBottomMode('results');
     try {
-      const res = await api.executeSql(connectionId, targetSql);
+      const limit = activeWarehouse?.maxRows ?? 500;
+      const res = await api.executeSql(cid, targetSql, limit, {
+        warehouseId,
+        executionId,
+        signal: controller.signal,
+      });
       setExecInfo(res);
+      if (res.explainNodes) setExplainNodes(res.explainNodes);
       setActiveResultIdx(0);
       loadHistory();
     } catch (err) {
+      const isAbort = err instanceof DOMException && err.name === 'AbortError';
       setExecInfo({
-        statusMessage: err instanceof Error ? err.message : 'Execution failed',
+        statusMessage: isAbort
+          ? lang === 'fr'
+            ? 'Requête annulée par l’utilisateur'
+            : 'Query cancelled by user'
+          : err instanceof Error
+            ? err.message
+            : 'Execution failed',
         duration: 0,
         results: [],
-        error: err instanceof Error ? err.message : 'Execution failed',
+        cancelled: isAbort,
+        error: isAbort
+          ? lang === 'fr'
+            ? 'Requête annulée'
+            : 'Query cancelled'
+          : err instanceof Error
+            ? err.message
+            : 'Execution failed',
       });
     } finally {
       setExecuting(false);
+      abortControllerRef.current = null;
+      activeExecutionIdRef.current = null;
     }
+  }
+
+  async function cancelActiveQuery() {
+    if (activeExecutionIdRef.current) {
+      api.cancelSql(activeExecutionIdRef.current).catch(() => {});
+    }
+    abortControllerRef.current?.abort();
   }
 
   async function runSelected() {
@@ -175,7 +288,9 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
     const started = performance.now();
     try {
       const responses = await Promise.all(
-        statements.map((stmt) => api.executeSql(connectionId, stmt)),
+        statements.map((stmt) =>
+          api.executeSql(connectionId, stmt, activeWarehouse?.maxRows ?? 500, { warehouseId }),
+        ),
       );
       const mergedResults = responses.flatMap((r) => r.results);
       const firstErr = responses.find((r) => r.error)?.error;
@@ -185,6 +300,7 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
         duration,
         results: mergedResults,
         error: firstErr,
+        warehouseName: activeWarehouse ? `${activeWarehouse.name} (${activeWarehouse.size})` : undefined,
       });
       setActiveResultIdx(0);
       loadHistory();
@@ -207,6 +323,18 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
     setSavingName(null);
   }
 
+  function toggleComparePlan(id: string) {
+    setComparePlanIds((prev) => {
+      if (prev.includes(id)) return prev.filter((item) => item !== id);
+      if (prev.length >= 2) return [prev[1], id];
+      return [...prev, id];
+    });
+  }
+
+  const comparedEntries = comparePlanIds
+    .map((id) => historyList.find((h) => h.id === id))
+    .filter((x): x is SqlHistoryEntry => Boolean(x));
+
   const borderCls = darkMode ? 'border-slate-700' : 'border-slate-200';
 
   return (
@@ -227,6 +355,17 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
             <Play className="w-3.5 h-3.5 fill-current" />
             {executing ? t('sql.running') : t('sql.execute')}
           </button>
+
+          {executing && (
+            <button
+              onClick={cancelActiveQuery}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+              title={lang === 'fr' ? 'Annuler la requête en cours' : 'Cancel running query'}
+            >
+              <Square className="w-3 h-3 fill-current" />
+              {t('sql.cancel')}
+            </button>
+          )}
 
           <button
             onClick={runSelected}
@@ -269,6 +408,21 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
             {t('sql.explain')}
           </button>
 
+          <button
+            onClick={() => setSql((prev) => formatSqlClient(prev))}
+            disabled={!sql.trim()}
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded border text-xs font-medium cursor-pointer whitespace-nowrap ${
+              darkMode
+                ? 'border-slate-700 hover:bg-slate-800 text-slate-200'
+                : 'border-slate-300 bg-white hover:bg-slate-100 text-slate-700'
+            }`}
+            title={lang === 'fr' ? 'Formater le SQL' : 'Format SQL'}
+          >
+            <Wand2 className="w-3 h-3 text-indigo-500" />
+            {lang === 'fr' ? 'Formater' : 'Format'}
+          </button>
+
+          {/* Target Connection Selector */}
           <div className="flex items-center gap-1.5 ml-1">
             {(() => {
               const activeConn = connections.find((c) => c.id === connectionId);
@@ -300,8 +454,38 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
             </select>
           </div>
 
+          {/* Snowflake-style Compute Warehouse Selector */}
+          {warehouses.length > 0 && (
+            <div
+              className="flex items-center gap-1.5"
+              title={
+                activeWarehouse
+                  ? `Quota: ${activeWarehouse.maxRows} rows · Timeout ${activeWarehouse.statementTimeoutMs / 1000}s · Concurrency ${activeWarehouse.runningQueries}/${activeWarehouse.maxConcurrency}`
+                  : ''
+              }
+            >
+              <Cpu className="w-3.5 h-3.5 text-cyan-500 shrink-0" />
+              <select
+                aria-label="Compute Warehouse"
+                value={warehouseId}
+                onChange={(e) => setWarehouseId(e.target.value)}
+                className={`px-2 py-1 rounded border text-xs font-mono outline-none ${
+                  darkMode
+                    ? 'bg-slate-800 border-slate-700 text-cyan-300'
+                    : 'bg-white border-slate-300 text-sky-800'
+                }`}
+              >
+                {warehouses.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name} ({w.size} · max {w.maxRows})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <button
-            onClick={() => setSavingName(title.endsWith('.sql') ? title : `${title}.sql`)}
+            onClick={() => setSavingName('')}
             className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border text-xs cursor-pointer whitespace-nowrap ${
               darkMode
                 ? 'border-slate-700 hover:bg-slate-800 text-slate-200'
@@ -357,7 +541,11 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
             autoFocus
             value={savingName}
             onChange={(e) => setSavingName(e.target.value)}
-            placeholder={t('sql.save_placeholder')}
+            placeholder={
+              lang === 'fr'
+                ? 'Nom du script (ex. : analyse_ventes.sql)'
+                : 'Script name (e.g. sales_analysis.sql)'
+            }
             className={`px-2 py-1 rounded border text-xs w-64 ${
               darkMode
                 ? 'bg-slate-900 border-slate-700 text-white'
@@ -511,7 +699,21 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
             </div>
 
             {execInfo && (
-              <div className="flex items-center gap-1.5 tabular-nums">
+              <div className="flex items-center gap-3 tabular-nums text-[11px]">
+                {execInfo.warehouseName && (
+                  <span className="font-mono text-cyan-600 dark:text-cyan-400">
+                    {execInfo.warehouseName}
+                  </span>
+                )}
+                {typeof execInfo.bytesScanned === 'number' && (
+                  <span className="text-slate-500">{formatBytes(execInfo.bytesScanned)}</span>
+                )}
+                {execInfo.maskedColumns && execInfo.maskedColumns.length > 0 && (
+                  <span className="inline-flex items-center gap-1 text-rose-500 font-medium">
+                    <Lock className="w-3 h-3" />
+                    PII Masked ({execInfo.maskedColumns.length})
+                  </span>
+                )}
                 {execInfo.error ? (
                   <span className="inline-flex items-center gap-1 text-rose-500 font-medium">
                     <AlertCircle className="w-3.5 h-3.5" />
@@ -529,83 +731,204 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
 
           <div className="flex-1 min-h-0 overflow-auto cb-scrollbar">
             {bottomMode === 'explain' ? (
-              <div className="p-4 space-y-3 text-xs">
-                <div className="font-semibold">{t('sql.explain_heading')}</div>
-                <table className={`w-full text-left border-collapse border ${borderCls}`}>
-                  <thead>
-                    <tr className={`border-b ${borderCls} ${darkMode ? 'bg-slate-900' : 'bg-slate-50'}`}>
-                      <th className="py-2 px-3">{t('sql.explain_step')}</th>
-                      <th className="py-2 px-3">{t('sql.explain_op')}</th>
-                      <th className="py-2 px-3">{t('sql.explain_obj')}</th>
-                      <th className="py-2 px-3 text-right">{t('sql.explain_cost')}</th>
-                      <th className="py-2 px-3 text-right">{t('sql.explain_rows')}</th>
-                      <th className="py-2 px-3">{t('sql.explain_notes')}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(explainNodes ?? []).map((n) => (
-                      <tr key={n.id} className={`border-b ${borderCls}`}>
-                        <td className="py-2 px-3 font-mono text-slate-400">{n.id}</td>
-                        <td className="py-2 px-3 font-semibold text-sky-600 dark:text-sky-400">
-                          {n.operation}
-                        </td>
-                        <td className="py-2 px-3 font-mono">{n.objectName}</td>
-                        <td className="py-2 px-3 text-right font-mono tabular-nums">{n.cost}</td>
-                        <td className="py-2 px-3 text-right font-mono tabular-nums">{n.estimatedRows}</td>
-                        <td className="py-2 px-3 text-slate-500">{n.detail}</td>
-                      </tr>
+              <div className="p-4 space-y-4 text-xs">
+                <div className="flex items-center justify-between">
+                  <div className="font-semibold">{t('sql.explain_heading')}</div>
+                  {comparedEntries.length === 2 && (
+                    <button
+                      onClick={() => setComparePlanIds([])}
+                      className="text-[11px] text-sky-600 hover:underline cursor-pointer"
+                    >
+                      {lang === 'fr' ? 'Réinitialiser la comparaison' : 'Clear plan comparison'}
+                    </button>
+                  )}
+                </div>
+
+                {comparedEntries.length === 2 ? (
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    {comparedEntries.map((entry, idx) => (
+                      <div
+                        key={entry.id}
+                        className={`p-3 rounded-lg border space-y-2 ${borderCls} ${
+                          darkMode ? 'bg-slate-900' : 'bg-slate-50'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-sky-600 dark:text-sky-400">
+                            Plan {idx === 0 ? 'A' : 'B'} · {entry.durationMs} ms ·{' '}
+                            {formatBytes(entry.bytesScanned)}
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-400">
+                            {entry.warehouseName}
+                          </span>
+                        </div>
+                        <div className="font-mono text-[11px] truncate text-slate-500">
+                          {entry.sql}
+                        </div>
+                        <table className={`w-full text-left border-collapse border ${borderCls}`}>
+                          <thead>
+                            <tr className={`border-b ${borderCls}`}>
+                              <th className="py-1.5 px-2">{t('sql.explain_op')}</th>
+                              <th className="py-1.5 px-2">{t('sql.explain_obj')}</th>
+                              <th className="py-1.5 px-2 text-right">{t('sql.explain_cost')}</th>
+                              <th className="py-1.5 px-2 text-right">{t('sql.explain_rows')}</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {(entry.explainNodes ?? []).map((n) => (
+                              <tr key={n.id} className={`border-b ${borderCls}`}>
+                                <td className="py-1.5 px-2 font-semibold">{n.operation}</td>
+                                <td className="py-1.5 px-2 font-mono">{n.objectName}</td>
+                                <td className="py-1.5 px-2 text-right font-mono">{n.cost}</td>
+                                <td className="py-1.5 px-2 text-right font-mono">{n.estimatedRows}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
                     ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : bottomMode === 'history' ? (
-              <div className="p-4 space-y-2 text-xs">
-                {historyList.length === 0 ? (
-                  <div className="text-slate-400 text-center py-6">
-                    {t('sql.no_history')}
                   </div>
                 ) : (
-                  historyList.map((h) => (
-                    <div
-                      key={h.id}
-                      className={`flex items-center justify-between gap-3 p-2.5 rounded border ${borderCls} ${
-                        darkMode ? 'bg-slate-900' : 'bg-slate-50'
-                      }`}
+                  <table className={`w-full text-left border-collapse border ${borderCls}`}>
+                    <thead>
+                      <tr className={`border-b ${borderCls} ${darkMode ? 'bg-slate-900' : 'bg-slate-50'}`}>
+                        <th className="py-2 px-3">{t('sql.explain_step')}</th>
+                        <th className="py-2 px-3">{t('sql.explain_op')}</th>
+                        <th className="py-2 px-3">{t('sql.explain_obj')}</th>
+                        <th className="py-2 px-3 text-right">{t('sql.explain_cost')}</th>
+                        <th className="py-2 px-3 text-right">{t('sql.explain_rows')}</th>
+                        <th className="py-2 px-3">{t('sql.explain_notes')}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(explainNodes ?? []).map((n) => (
+                        <tr key={n.id} className={`border-b ${borderCls}`}>
+                          <td className="py-2 px-3 font-mono text-slate-400">{n.id}</td>
+                          <td className="py-2 px-3 font-semibold text-sky-600 dark:text-sky-400">
+                            {n.operation}
+                          </td>
+                          <td className="py-2 px-3 font-mono">{n.objectName}</td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums">{n.cost}</td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums">
+                            {n.estimatedRows}
+                          </td>
+                          <td className="py-2 px-3 text-slate-500">{n.detail}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            ) : bottomMode === 'history' ? (
+              <div className="p-4 space-y-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                  <span className="text-slate-500">
+                    {lang === 'fr'
+                      ? 'Sélectionnez 2 requêtes pour comparer leurs plans d’exécution côte à côte.'
+                      : 'Select 2 queries to compare their Explain Execution Plans side by side.'}
+                  </span>
+                  {comparePlanIds.length === 2 && (
+                    <button
+                      onClick={() => setBottomMode('explain')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded bg-sky-600 hover:bg-sky-700 text-white font-semibold cursor-pointer"
                     >
-                      <button
-                        onClick={async () => {
-                          await api.toggleSqlFavorite(h.id);
-                          loadHistory();
-                        }}
-                        className="p-1 cursor-pointer"
-                        title={t('sql.toggle_fav')}
-                      >
-                        <Star
-                          className={`w-3.5 h-3.5 ${
-                            h.favorite ? 'text-amber-500 fill-amber-500' : 'text-slate-400'
-                          }`}
-                        />
-                      </button>
+                      <GitCompare className="w-3.5 h-3.5" />
+                      {lang === 'fr' ? 'Comparer les 2 plans' : 'Compare 2 Plans'}
+                    </button>
+                  )}
+                </div>
+
+                {historyList.length === 0 ? (
+                  <div className="text-slate-400 text-center py-6">{t('sql.no_history')}</div>
+                ) : (
+                  historyList.map((h) => {
+                    const statusLabel = h.status || (h.error ? 'ERROR' : 'SUCCESS');
+                    const isChecked = comparePlanIds.includes(h.id);
+                    return (
                       <div
-                        onClick={() => setSql(h.sql)}
-                        className="flex-1 min-w-0 cursor-pointer"
-                        title={t('sql.load_editor')}
+                        key={h.id}
+                        className={`flex items-center justify-between gap-3 p-2.5 rounded border ${borderCls} ${
+                          darkMode ? 'bg-slate-900' : 'bg-slate-50'
+                        }`}
                       >
-                        <div className="font-mono truncate">{h.sql}</div>
-                        <div className="text-[11px] text-slate-500 tabular-nums">
-                          {h.connectionName} · {h.durationMs} ms · {h.rowCount} {t('sql.rows')} ·{' '}
-                          {new Date(h.executedAt).toLocaleTimeString()}
+                        <div className="flex items-center gap-2 shrink-0">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => toggleComparePlan(h.id)}
+                            title="Compare Explain Plan"
+                            className="cursor-pointer"
+                          />
+                          <button
+                            onClick={async () => {
+                              await api.toggleSqlFavorite(h.id);
+                              loadHistory();
+                            }}
+                            className="p-1 cursor-pointer"
+                            title={t('sql.toggle_fav')}
+                          >
+                            <Star
+                              className={`w-3.5 h-3.5 ${
+                                h.favorite ? 'text-amber-500 fill-amber-500' : 'text-slate-400'
+                              }`}
+                            />
+                          </button>
                         </div>
+
+                        <div
+                          onClick={() => setSql(h.sql)}
+                          className="flex-1 min-w-0 cursor-pointer"
+                          title={t('sql.load_editor')}
+                        >
+                          <div className="font-mono truncate">{h.sql}</div>
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 tabular-nums mt-0.5">
+                            <span
+                              className={`font-semibold ${
+                                statusLabel === 'SUCCESS'
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : statusLabel === 'CANCELLED'
+                                    ? 'text-amber-500'
+                                    : 'text-rose-500'
+                              }`}
+                            >
+                              {statusLabel}
+                            </span>
+                            <span>· {h.connectionName}</span>
+                            {h.warehouseName && <span>· {h.warehouseName}</span>}
+                            <span>· {h.durationMs} ms</span>
+                            <span>
+                              · {h.rowCount} {t('sql.rows')}
+                            </span>
+                            {typeof h.bytesScanned === 'number' && (
+                              <span>· {formatBytes(h.bytesScanned)}</span>
+                            )}
+                            <span>· {new Date(h.executedAt).toLocaleTimeString()}</span>
+                          </div>
+                        </div>
+
+                        <button
+                          onClick={() => {
+                            setSql(h.sql);
+                            setConnectionId(h.connectionId);
+                            runQuery(h.sql, h.connectionId);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-medium shrink-0 cursor-pointer"
+                          title={lang === 'fr' ? 'Ré-exécuter cette requête' : 'Re-run query'}
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          {lang === 'fr' ? 'Relancer' : 'Re-run'}
+                        </button>
                       </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             ) : !execInfo ? (
               <div className="h-full flex flex-col items-center justify-center text-slate-400 text-xs gap-2 p-6">
                 <Play className="w-7 h-7 opacity-30" />
                 <p>
-                  {t('sql.empty_hint_pre')} <strong>{t('sql.execute')}</strong> {t('sql.empty_hint_mid')}{' '}
+                  {t('sql.empty_hint_pre')} <strong>{t('sql.execute')}</strong>{' '}
+                  {t('sql.empty_hint_mid')}{' '}
                   <kbd className="px-1.5 py-0.5 rounded border border-slate-400/40 font-mono">
                     Ctrl+Enter
                   </kbd>{' '}

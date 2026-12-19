@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img" aria-label="Amazon RDS">
+  <path d="M5 6.8L12 3.2L19 6.8V17.2L12 20.8L5 17.2V6.8Z" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.7" stroke-linejoin="round"/>
+  <ellipse cx="12" cy="8.5" rx="4.2" ry="1.6" fill="#2563EB"/>
+  <path d="M7.8 8.5V14.8C7.8 15.7 9.7 16.4 12 16.4C14.3 16.4 16.2 15.7 16.2 14.8V8.5" fill="none" stroke="#2563EB" stroke-width="1.6"/>
+  <path d="M7.8 11.8C7.8 12.7 9.7 13.4 12 13.4C14.3 13.4 16.2 12.7 16.2 11.8" fill="none" stroke="#FF9900" stroke-width="1.5"/>
+</svg>

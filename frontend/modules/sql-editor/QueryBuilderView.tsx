@@ -22,7 +22,7 @@ export const QueryBuilderView: React.FC<QueryBuilderViewProps> = ({
   darkMode,
   onRunInWorkspace,
 }) => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [connectionId, setConnectionId] = useState(connections[0]?.id || '');
   const [schemas, setSchemas] = useState<NavigatorSchema[]>([]);
   const [dialect, setDialect] = useState<'postgresql' | 'oracle' | 'sqlserver' | 'mysql'>('postgresql');
@@ -44,12 +44,6 @@ export const QueryBuilderView: React.FC<QueryBuilderViewProps> = ({
       .getConnectionObjects(connectionId)
       .then((res) => {
         setSchemas(res.schemas);
-        const first = res.schemas[0]?.tables[0];
-        if (first) {
-          const full = `${first.schema}.${first.name}`;
-          setPrimaryTable(full);
-          setSelectedColumns(first.columns.slice(0, 4).map((c) => `t1.${c.name}`));
-        }
       })
       .catch(() => setSchemas([]));
   }, [connectionId]);
@@ -63,7 +57,11 @@ export const QueryBuilderView: React.FC<QueryBuilderViewProps> = ({
   const joinObj = allTables.find((t) => t.fullName === joinTable);
 
   const generatedSql = useMemo(() => {
-    if (!primaryObj) return '-- Select a table to generate SQL';
+    if (!primaryObj) {
+      return lang === 'fr'
+        ? '-- Sélectionnez une table source et des colonnes pour générer la requête SQL'
+        : '-- Select a source table and columns to generate the SQL query';
+    }
     const selectParts: string[] = [];
     if (aggFunc !== 'NONE' && aggColumn) {
       if (groupByCol) selectParts.push(groupByCol);
@@ -191,11 +189,13 @@ export const QueryBuilderView: React.FC<QueryBuilderViewProps> = ({
                 onChange={(e) => {
                   const full = e.target.value;
                   setPrimaryTable(full);
-                  const found = allTables.find((t) => t.fullName === full);
-                  setSelectedColumns(found ? found.columns.slice(0, 4).map((c) => `t1.${c.name}`) : []);
+                  setSelectedColumns([]);
                 }}
                 className={`w-full ${inputCls}`}
               >
+                <option value="">
+                  {lang === 'fr' ? '-- Sélectionner une table --' : '-- Select a table --'}
+                </option>
                 {allTables.map((t) => (
                   <option key={t.fullName} value={t.fullName}>
                     {t.fullName}
@@ -359,7 +359,7 @@ export const QueryBuilderView: React.FC<QueryBuilderViewProps> = ({
                       prev.map((x) => (x.id === f.id ? { ...x, value: e.target.value } : x)),
                     )
                   }
-                  placeholder="Value..."
+                  placeholder={lang === 'fr' ? 'Valeur du filtre...' : 'Filter value...'}
                   className={`w-28 ${inputCls}`}
                 />
                 <button

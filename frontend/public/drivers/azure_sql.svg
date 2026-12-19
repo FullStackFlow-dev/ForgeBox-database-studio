@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img" aria-label="Azure SQL Database">
+  <ellipse cx="11" cy="5.6" rx="6.5" ry="2.3" fill="#0078D4"/>
+  <path d="M4.5 5.6V16.6C4.5 17.9 7.4 19 11 19C14.6 19 17.5 17.9 17.5 16.6V5.6" fill="#EFF6FF" stroke="#0078D4" stroke-width="1.8"/>
+  <path d="M4.5 11.1C4.5 12.4 7.4 13.5 11 13.5C14.6 13.5 17.5 12.4 17.5 11.1" fill="none" stroke="#0078D4" stroke-width="1.6"/>
+  <rect x="12.6" y="13" width="9" height="6.8" rx="1.4" fill="#0284C7"/>
+  <text x="17.1" y="18" text-anchor="middle" fill="#FFFFFF" font-size="4.6" font-weight="800" font-family="Arial, sans-serif">SQL</text>
+</svg>

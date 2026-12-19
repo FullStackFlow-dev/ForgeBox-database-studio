@@ -10,7 +10,9 @@ import {
 } from 'lucide-react';
 import type {
   AuditLogEntry,
+  ComputeWarehouse,
   DriverInfo,
+  RbacPolicy,
   ServerConfiguration,
   TeamInfo,
   UserProfile,
@@ -46,7 +48,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   onClose,
   onConfigUpdated,
 }) => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [tab, setTab] = useState<'server' | 'security' | 'users' | 'audit' | 'drivers'>('server');
   const [cfg, setCfg] = useState<ServerConfiguration>({
     ...serverConfig,
@@ -55,6 +57,9 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [teams, setTeams] = useState<TeamInfo[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [warehouses, setWarehouses] = useState<ComputeWarehouse[]>([]);
+  const [rbacPolicies, setRbacPolicies] = useState<RbacPolicy[]>([]);
+  const [authMode, setAuthMode] = useState<string>('none');
   const [newUserId, setNewUserId] = useState('');
   const [newUserName, setNewUserName] = useState('');
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
@@ -67,6 +72,18 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   }, [serverConfig]);
 
   useEffect(() => {
+    if (tab === 'server') {
+      api.getComputeWarehouses().then((res) => setWarehouses(res.warehouses)).catch(() => {});
+    }
+    if (tab === 'security') {
+      api
+        .getAuthSession()
+        .then((res) => {
+          setRbacPolicies(res.rbacPolicies);
+          setAuthMode(res.authMode);
+        })
+        .catch(() => {});
+    }
     if (tab === 'users' && isAdmin) {
       api
         .getAdminUsers()
@@ -119,6 +136,37 @@ export const AdminModal: React.FC<AdminModalProps> = ({
       });
     }
     setTimeout(() => setMessage(null), 3000);
+  }
+
+  async function handleToggleWarehouse(id: string) {
+    try {
+      const res = await api.toggleComputeWarehouse(id);
+      setWarehouses((prev) => prev.map((w) => (w.id === id ? res.warehouse : w)));
+    } catch (err) {
+      setMessage({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Unable to toggle warehouse',
+      });
+    }
+  }
+
+  async function handleToggleRbacFlag(
+    policy: RbacPolicy,
+    field: 'canUnmaskPii' | 'canExecuteWrite' | 'canManageAdmin',
+  ) {
+    if (!isAdmin) return;
+    const updated: RbacPolicy = { ...policy, [field]: !policy[field] };
+    try {
+      const res = await api.updateRbacPolicy(updated);
+      setRbacPolicies(res.rbacPolicies);
+      setMessage({ ok: true, text: `RBAC policy updated for role "${policy.role}"` });
+    } catch (err) {
+      setMessage({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to update RBAC policy',
+      });
+    }
+    setTimeout(() => setMessage(null), 2500);
   }
 
   const borderCls = darkMode ? 'border-slate-800' : 'border-slate-200';
@@ -302,6 +350,42 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                   {t('admin.save_changes')}
                 </button>
               )}
+
+              {warehouses.length > 0 && (
+                <div className="pt-4 space-y-2.5">
+                  <h4 className="text-sm font-semibold">Compute Warehouses & Quotas (Snowflake-style)</h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {warehouses.map((wh) => (
+                      <div
+                        key={wh.id}
+                        className={`p-3 rounded-lg border flex items-center justify-between gap-2 ${borderCls}`}
+                      >
+                        <div>
+                          <div className="font-semibold">
+                            {wh.name} <span className="text-sky-500 font-mono">({wh.size})</span>
+                          </div>
+                          <div className="text-[11px] text-slate-500 tabular-nums">
+                            Timeout {(wh.statementTimeoutMs / 1000).toFixed(0)}s · Max {wh.maxRows.toLocaleString()} rows · Concurrency {wh.maxConcurrency}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleWarehouse(wh.id)}
+                          className={`px-2.5 py-1 rounded text-[10px] font-semibold cursor-pointer ${
+                            wh.status === 'RUNNING'
+                              ? 'bg-emerald-600 text-white'
+                              : darkMode
+                                ? 'bg-slate-800 text-slate-400'
+                                : 'bg-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {wh.status}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </form>
           )}
 
@@ -364,6 +448,54 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                   {t('admin.save_security')}
                 </button>
               )}
+
+              <div className="pt-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-sm font-semibold">RBAC Policy & Dynamic PII Masking Matrix</h4>
+                  <span className="px-2 py-0.5 rounded bg-sky-500/10 text-sky-600 dark:text-sky-400 font-mono text-[10px]">
+                    AUTH_MODE={authMode}
+                  </span>
+                </div>
+                <div className={`rounded-lg border overflow-hidden ${borderCls}`}>
+                  <table className="w-full text-left border-collapse">
+                    <thead className={darkMode ? 'bg-slate-800' : 'bg-slate-100'}>
+                      <tr>
+                        <th className={`px-3 py-1.5 border-b ${borderCls}`}>Role</th>
+                        <th className={`px-3 py-1.5 border-b ${borderCls}`}>Scope</th>
+                        <th className={`px-3 py-1.5 border-b ${borderCls}`}>Unmask PII</th>
+                        <th className={`px-3 py-1.5 border-b ${borderCls}`}>Write / DDL</th>
+                        <th className={`px-3 py-1.5 border-b ${borderCls}`}>Admin</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rbacPolicies.map((pol) => (
+                        <tr key={pol.role} className={`border-b ${borderCls}`}>
+                          <td className="px-3 py-1.5 font-mono font-semibold">{pol.role}</td>
+                          <td className="px-3 py-1.5 text-[11px] text-slate-500">
+                            {pol.allowedSchemas.join(', ')}
+                          </td>
+                          {(['canUnmaskPii', 'canExecuteWrite', 'canManageAdmin'] as const).map((flag) => (
+                            <td key={flag} className="px-3 py-1.5">
+                              <button
+                                type="button"
+                                disabled={!isAdmin}
+                                onClick={() => handleToggleRbacFlag(pol, flag)}
+                                className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer disabled:opacity-50 ${
+                                  pol[flag]
+                                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                    : 'bg-rose-500/10 text-rose-500'
+                                }`}
+                              >
+                                {pol[flag] ? 'ALLOW' : 'MASK/DENY'}
+                              </button>
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
             </div>
           )}
 
@@ -400,13 +532,13 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                   <div className="font-semibold">{t('admin.create_user')}</div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <input
-                      placeholder="User ID"
+                      placeholder={lang === 'fr' ? 'Identifiant (ex. : a.diallo)' : 'User ID (e.g. a.diallo)'}
                       value={newUserId}
                       onChange={(e) => setNewUserId(e.target.value)}
                       className={inputCls}
                     />
                     <input
-                      placeholder="Display Name"
+                      placeholder={lang === 'fr' ? 'Nom complet (ex. : Aminata Diallo)' : 'Display Name (e.g. Aminata Diallo)'}
                       value={newUserName}
                       onChange={(e) => setNewUserName(e.target.value)}
                       className={inputCls}

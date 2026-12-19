@@ -275,23 +275,30 @@ export const SqlCodeEditor: React.FC<SqlCodeEditorProps> = ({
     const allCandidates: CompletionItem[] = [];
 
     if (dPrefix) {
-      // User typed "SCHEMA." or "TABLE." or "alias."
-      const matchingTables = tableItems.filter((t) =>
-        t.label.toLowerCase().startsWith(`${dPrefix.toLowerCase()}.`),
-      );
-      for (const t of matchingTables) {
-        const shortName = t.label.split('.')[1];
-        allCandidates.push({
-          ...t,
-          label: shortName,
-          insertText: shortName,
-        });
+      const dParts = dPrefix.split('.');
+      const targetSchema = dParts.length >= 2 ? dParts[0].toLowerCase() : undefined;
+      const targetObj = (dParts.length >= 2 ? dParts[1] : dParts[0]).toLowerCase();
+
+      if (!targetSchema) {
+        // User typed "SCHEMA." -> list tables in that schema
+        const matchingTables = tableItems.filter((t) =>
+          t.label.toLowerCase().startsWith(`${targetObj}.`),
+        );
+        for (const t of matchingTables) {
+          const shortName = t.label.split('.')[1];
+          allCandidates.push({
+            ...t,
+            label: shortName,
+            insertText: shortName,
+          });
+        }
       }
-      // Also match columns belonging to that table
+
+      // User typed "TABLE." or "SCHEMA.TABLE." -> list matching columns
       for (const schema of schemas) {
-        if (schema.name.toLowerCase() === dPrefix.toLowerCase()) {
+        if (!targetSchema && schema.name.toLowerCase() === targetObj) {
           for (const tbl of schema.tables) {
-            if (!matchingTables.some((m) => m.label.endsWith(`.${tbl.name}`))) {
+            if (!allCandidates.some((m) => m.label.toLowerCase() === tbl.name.toLowerCase())) {
               allCandidates.push({
                 label: tbl.name,
                 insertText: tbl.name,
@@ -301,8 +308,9 @@ export const SqlCodeEditor: React.FC<SqlCodeEditorProps> = ({
             }
           }
         }
+        if (targetSchema && schema.name.toLowerCase() !== targetSchema) continue;
         for (const tbl of schema.tables) {
-          if (tbl.name.toLowerCase() === dPrefix.toLowerCase()) {
+          if (tbl.name.toLowerCase() === targetObj) {
             for (const col of tbl.columns) {
               allCandidates.push({
                 label: col.name,
@@ -576,7 +584,7 @@ export const SqlCodeEditor: React.FC<SqlCodeEditorProps> = ({
           autoCapitalize="off"
           autoComplete="off"
           autoCorrect="off"
-          placeholder="Write SQL query here... (Ctrl+Space for proposals, Ctrl+Enter to execute)"
+          placeholder="Saisissez une requête SQL SELECT, DDL ou DML... (Ctrl+Espace : suggestions, Ctrl+Entrée : exécuter)"
           style={{ caretColor: darkMode ? '#38bdf8' : '#0284c7' }}
           className="relative z-10 w-full h-full p-3 font-mono text-xs leading-5 bg-transparent text-transparent selection:bg-sky-500/25 outline-none resize-none overflow-auto cb-scrollbar whitespace-pre-wrap break-words"
         />
