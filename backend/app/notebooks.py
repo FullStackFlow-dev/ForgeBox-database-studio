@@ -28,8 +28,9 @@ from sqlalchemy import desc, select, text
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
-from app.database import get_db
+from app.database import get_db, is_serverless_runtime
 from app.models import ComputeWarehouseRecord, ConnectionRecord, NotebookRecord
+from app.python_kernel_manager import python_kernel_manager
 
 router = APIRouter(prefix="/api/notebooks", tags=["notebooks"])
 
@@ -51,8 +52,22 @@ _CANCELLED_CELLS: set[str] = set()
 
 
 def get_kernel_mode() -> str:
-    raw = os.getenv("NOTEBOOK_KERNEL_MODE", "mock_sql").strip().lower()
-    return "jupyter_gateway" if raw == "jupyter_gateway" else "mock_sql"
+    raw = os.getenv("NOTEBOOK_KERNEL_MODE", "").strip().lower()
+    if raw in {"local_python", "jupyter_gateway", "mock_sql"}:
+        return raw
+    if get_gateway_url():
+        return "jupyter_gateway"
+    # On persistent hosts (Railway, Docker, VPS) default to real isolated Python 3
+    if not is_serverless_runtime() and python_kernel_manager.is_local_runtime_available():
+        return "local_python"
+    return "mock_sql"
+
+
+def _resolve_user_id(request: Request) -> str:
+    role = (request.headers.get("x-forgebox-role") or "admin").strip().lower()
+    if role not in {"admin", "data-engineer", "analyst", "viewer"}:
+        role = "viewer"
+    return f"forgebox-{role}"
 
 
 def get_gateway_url() -> str | None:
@@ -469,34 +484,66 @@ async def _execute_python_on_gateway(kernel_id: str, code: str, timeout_s: float
 
 
 @router.get("/kernels")
-async def list_kernels() -> dict[str, Any]:
+async def list_kernels(request: Request, notebookId: str | None = None) -> dict[str, Any]:
     mode = get_kernel_mode()
+    user_id = _resolve_user_id(request)
     configured = get_gateway_url() is not None
     reachable = await _probe_gateway() if (mode == "jupyter_gateway" and configured) else False
+    runtime = python_kernel_manager.get_runtime_info()
+    local_status = (
+        python_kernel_manager.get_kernel_status(user_id, notebookId.strip())
+        if (mode == "local_python" and notebookId and notebookId.strip())
+        else None
+    )
     return {
         "mode": mode,
         "gatewayConfigured": configured,
         "gatewayReachable": reachable,
+        "localPythonAvailable": runtime["available"],
+        "pipAvailable": runtime["pipBootstrapped"],
+        "activePythonSessions": runtime["activeSessions"],
+        "kernelStatus": local_status,
         "limits": get_notebook_limits(),
         "kernels": list(_KERNEL_SESSIONS.values()),
     }
 
 
-@router.post("/kernels", status_code=201)
-async def manage_kernel(request: Request) -> dict[str, Any]:
+@router.post("/kernels")
+async def manage_kernel(request: Request) -> JSONResponse:
     body = await request.json()
+    user_id = _resolve_user_id(request)
     action = str(body.get("action") or "start").lower()
     kernel_id = body.get("kernelId")
     notebook_id = body.get("notebookId")
+    nb_key = str(notebook_id) if notebook_id else "__default__"
     kernel_name = str(body.get("name") or "python3")[:64]
     mode = get_kernel_mode()
     now_iso = datetime.now(timezone.utc).isoformat()
 
-    if action == "start":
-        kid = f"kern-{uuid.uuid4().hex[:8]}"
+    if action in {"start", "connect", "reconnect"}:
+        kid = f"kern-{user_id}-{nb_key}"
         state = "idle"
-        msg = "Local SQL kernel ready (mock_sql mode)."
-        if mode == "jupyter_gateway":
+        msg = "Kernel ready."
+        py_ver = ""
+        pip_ok = False
+        if mode == "local_python":
+            try:
+                if action == "reconnect":
+                    res = await python_kernel_manager.restart_kernel(user_id, nb_key)
+                    py_ver = str(res.get("pythonVersion") or "")
+                    pip_ok = bool(res.get("pipAvailable"))
+                    state = str(res.get("state") or "idle")
+                    msg = f"Python {py_ver} kernel reconnected."
+                else:
+                    res = await python_kernel_manager.start_kernel(user_id, nb_key)
+                    py_ver = str(res.get("pythonVersion") or "")
+                    pip_ok = bool(res.get("pipAvailable"))
+                    state = str(res.get("state") or "idle")
+                    msg = f"Python {py_ver} isolated kernel connected."
+            except Exception as exc:
+                state = "error"
+                msg = str(exc) or "Failed to start local Python kernel."
+        elif mode == "jupyter_gateway":
             gw = await _gateway_action("start", kernel_name=kernel_name)
             if gw.get("ok") and gw.get("kernelId"):
                 kid = str(gw["kernelId"])
@@ -505,6 +552,9 @@ async def manage_kernel(request: Request) -> dict[str, Any]:
             else:
                 state = "error"
                 msg = str(gw.get("message") or "Gateway unavailable")
+        else:
+            msg = "mock_sql mode active (serverless without external kernel gateway)."
+
         session_obj = {
             "id": kid,
             "name": kernel_name,
@@ -516,7 +566,16 @@ async def manage_kernel(request: Request) -> dict[str, Any]:
             "message": msg,
         }
         _KERNEL_SESSIONS[kid] = session_obj
-        return {"kernel": session_obj, "ok": state != "error", "message": msg}
+        return JSONResponse(
+            status_code=201 if action == "start" else 200,
+            content={
+                "kernel": session_obj,
+                "ok": state != "error",
+                "pythonVersion": py_ver,
+                "pipAvailable": pip_ok,
+                "message": msg,
+            },
+        )
 
     target = _KERNEL_SESSIONS.get(str(kernel_id)) if kernel_id else next(
         (k for k in _KERNEL_SESSIONS.values() if k.get("notebookId") == notebook_id),
@@ -526,18 +585,26 @@ async def manage_kernel(request: Request) -> dict[str, Any]:
         if notebook_id:
             _CANCELLED_CELLS.add(str(notebook_id))
         msg = "Interrupt signal sent."
-        if mode == "jupyter_gateway" and target:
+        if mode == "local_python":
+            hit = python_kernel_manager.interrupt_kernel(user_id, nb_key)
+            msg = "SIGINT sent to Python kernel." if hit else "No running Python kernel to interrupt."
+        elif mode == "jupyter_gateway" and target:
             gw = await _gateway_action("interrupt", target["id"])
             msg = str(gw.get("message") or msg)
         if target:
             target["state"] = "idle"
             target["lastActivity"] = now_iso
             target["message"] = msg
-        return {"ok": True, "action": "interrupt", "kernel": target, "message": msg}
+        return JSONResponse(content={"ok": True, "action": "interrupt", "kernel": target, "message": msg})
 
     if action == "restart":
         msg = "Kernel restarted."
-        if mode == "jupyter_gateway" and target:
+        py_ver = ""
+        if mode == "local_python":
+            res = await python_kernel_manager.restart_kernel(user_id, nb_key)
+            py_ver = str(res.get("pythonVersion") or "")
+            msg = f"Python {py_ver} kernel restarted (fresh state)."
+        elif mode == "jupyter_gateway" and target:
             gw = await _gateway_action("restart", target["id"])
             msg = str(gw.get("message") or msg)
         if target:
@@ -545,14 +612,28 @@ async def manage_kernel(request: Request) -> dict[str, Any]:
             target["state"] = "idle"
             target["lastActivity"] = now_iso
             target["message"] = msg
-        return {"ok": True, "action": "restart", "kernel": target, "message": msg}
+        return JSONResponse(
+            content={"ok": True, "action": "restart", "pythonVersion": py_ver, "kernel": target, "message": msg}
+        )
+
+    if action == "shutdown":
+        if mode == "local_python":
+            await python_kernel_manager.shutdown_kernel(user_id, nb_key)
+        elif mode == "jupyter_gateway" and target:
+            await _gateway_action("delete", target["id"])
+        if target:
+            _KERNEL_SESSIONS.pop(target["id"], None)
+        return JSONResponse(content={"ok": True, "action": "shutdown", "message": "Kernel session closed."})
 
     raise HTTPException(status_code=400, detail=f"Unsupported kernel action: {action}")
 
 
 @router.delete("/kernels")
-async def delete_kernels(kernelId: str | None = None) -> dict[str, Any]:
+async def delete_kernels(request: Request, kernelId: str | None = None, notebookId: str | None = None) -> dict[str, Any]:
     mode = get_kernel_mode()
+    user_id = _resolve_user_id(request)
+    if mode == "local_python" and notebookId:
+        await python_kernel_manager.shutdown_kernel(user_id, notebookId)
     if kernelId:
         if mode == "jupyter_gateway":
             await _gateway_action("delete", kernelId)
@@ -563,6 +644,96 @@ async def delete_kernels(kernelId: str | None = None) -> dict[str, Any]:
             await _gateway_action("delete", kid)
         _KERNEL_SESSIONS.pop(kid, None)
     return {"deleted": True}
+
+
+# ------------------------------------------------------------------------------
+# Isolated Python Package Manager (/api/notebooks/packages)
+# ------------------------------------------------------------------------------
+
+
+@router.get("/packages")
+async def list_packages() -> dict[str, Any]:
+    if get_kernel_mode() != "local_python":
+        return {"packages": [], "pipAvailable": False, "pythonVersion": ""}
+    try:
+        return await python_kernel_manager.list_packages()
+    except Exception as exc:
+        return {"packages": [], "pipAvailable": False, "pythonVersion": "", "error": str(exc)}
+
+
+@router.post("/packages/install")
+async def install_packages(request: Request) -> JSONResponse:
+    if get_kernel_mode() != "local_python":
+        return JSONResponse(
+            status_code=400,
+            content={
+                "status": "error",
+                "outputs": [
+                    {
+                        "output_type": "error",
+                        "ename": "PackageInstallUnavailableError",
+                        "evalue": "Package installation requires a persistent Python runtime (Railway/Docker).",
+                        "traceback": ["Deploy the FastAPI backend on Railway with NOTEBOOK_KERNEL_MODE=local_python."],
+                    }
+                ],
+                "durationMs": 0,
+                "packages": [],
+            },
+        )
+    body = await request.json()
+    raw = str(body.get("spec") or "").strip()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Package specification is required (e.g. google-genai>=1.0.0).")
+    upgrade = bool(body.get("upgrade", True))
+    specs = [s for s in raw.split() if s]
+    args = (["--upgrade"] + specs) if upgrade else specs
+    res = await python_kernel_manager.install_packages(args)
+    return JSONResponse(status_code=200 if res.get("status") == "ok" else 400, content=res)
+
+
+@router.post("/packages/uninstall")
+async def uninstall_package(request: Request) -> JSONResponse:
+    if get_kernel_mode() != "local_python":
+        return JSONResponse(
+            status_code=400,
+            content={"status": "error", "message": "Requires NOTEBOOK_KERNEL_MODE=local_python.", "packages": []},
+        )
+    body = await request.json()
+    pkg_name = str(body.get("package") or "").strip()
+    if not pkg_name:
+        raise HTTPException(status_code=400, detail="Package name is required.")
+    res = await python_kernel_manager.uninstall_package(pkg_name)
+    return JSONResponse(status_code=200 if res.get("status") == "ok" else 400, content=res)
+
+
+# ------------------------------------------------------------------------------
+# Write-only Notebook Secrets (/api/notebooks/secrets) — google.colab.userdata
+# ------------------------------------------------------------------------------
+
+
+@router.get("/secrets")
+async def list_notebook_secrets(request: Request) -> dict[str, Any]:
+    user_id = _resolve_user_id(request)
+    return {"secrets": python_kernel_manager.list_secrets(user_id)}
+
+
+@router.put("/secrets/{key}")
+async def save_notebook_secret(key: str, request: Request) -> dict[str, Any]:
+    user_id = _resolve_user_id(request)
+    body = await request.json()
+    value = body.get("value") if isinstance(body.get("value"), str) else ""
+    try:
+        saved = python_kernel_manager.set_secret(user_id, key, value)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"secret": saved, "secrets": python_kernel_manager.list_secrets(user_id)}
+
+
+@router.delete("/secrets/{key}")
+async def delete_notebook_secret(key: str, request: Request) -> dict[str, Any]:
+    user_id = _resolve_user_id(request)
+    deleted = python_kernel_manager.delete_secret(user_id, key)
+    return {"deleted": deleted, "secrets": python_kernel_manager.list_secrets(user_id)}
 
 
 # ------------------------------------------------------------------------------
@@ -954,18 +1125,29 @@ async def execute_cell(
                 }
             ]
     elif kind in {"magic", "shell"}:
-        status = "error"
-        outputs = [
-            {
-                "output_type": "error",
-                "ename": "PackageInstallUnavailableError" if "pip" in exec_code.lower() else ("ShellExecutionRestrictedError" if kind == "shell" else "UnsupportedNotebookMagicError"),
-                "evalue": f"{kind.upper()} command intercepted and NOT sent to the SQL engine.",
-                "traceback": [
-                    f"{exec_code.splitlines()[0][:120] if exec_code.splitlines() else exec_code}",
-                    "Authorized isolated Jupyter Kernel Gateway is required for pip/shell/magic execution.",
-                ],
-            }
-        ]
+        is_pip_magic = bool(re.search(r"^\s*(?:%|!)?pip3?\s+", exec_code, re.I | re.M))
+        if mode == "local_python" and is_pip_magic:
+            user_id = _resolve_user_id(request)
+            py_res = await python_kernel_manager.execute(
+                user_id, notebook_id, exec_code, timeout_s=max(30.0, limits["timeoutMs"] / 1000.0)
+            )
+            status = py_res["status"]
+            outputs = py_res["outputs"]
+            if py_res.get("pythonVersion"):
+                cell["metadata"]["lastEngine"] = f"python-{py_res['pythonVersion']}"
+        else:
+            status = "error"
+            outputs = [
+                {
+                    "output_type": "error",
+                    "ename": "PackageInstallUnavailableError" if is_pip_magic else ("ShellExecutionRestrictedError" if kind == "shell" else "UnsupportedNotebookMagicError"),
+                    "evalue": f"{kind.upper()} command intercepted and NOT sent to the SQL engine.",
+                    "traceback": [
+                        f"{exec_code.splitlines()[0][:120] if exec_code.splitlines() else exec_code}",
+                        "Deploy the FastAPI backend on Railway (NOTEBOOK_KERNEL_MODE=local_python) or attach Jupyter Kernel Gateway.",
+                    ],
+                }
+            ]
     else:
         if _is_hash_comment_only(exec_code):
             title_match = re.search(r"^[ \t]*#[ \t]*@title[ \t]*(.*)$", exec_code, re.I | re.M)
@@ -981,15 +1163,24 @@ async def execute_cell(
                     ],
                 }
             ]
+        elif mode == "local_python":
+            user_id = _resolve_user_id(request)
+            py_res = await python_kernel_manager.execute(
+                user_id, notebook_id, exec_code, timeout_s=max(30.0, limits["timeoutMs"] / 1000.0)
+            )
+            status = py_res["status"]
+            outputs = py_res["outputs"]
+            if py_res.get("pythonVersion"):
+                cell["metadata"]["lastEngine"] = f"python-{py_res['pythonVersion']}"
         elif re.search(r"\b(?:from|import)\s+google\.colab\b", exec_code):
             status = "error"
             outputs = [
                 {
                     "output_type": "error",
                     "ename": "ColabEnvironmentUnavailableError",
-                    "evalue": "Google Colab module(s) are not available in ForgeBox.",
+                    "evalue": "Google Colab module(s) are not available in serverless mode.",
                     "traceback": [
-                        "ColabEnvironmentUnavailableError: Replace google.colab.userdata with os.environ.get(...).",
+                        "ColabEnvironmentUnavailableError: Deploy FastAPI on Railway with NOTEBOOK_KERNEL_MODE=local_python.",
                         "No code was sent to SQL and no execution was simulated.",
                     ],
                 }
@@ -1003,7 +1194,7 @@ async def execute_cell(
                     "evalue": "No real Python kernel is attached (NOTEBOOK_KERNEL_MODE=mock_sql).",
                     "traceback": [
                         "PythonKernelUnavailableError: Python code was NOT sent to the SQL engine.",
-                        "Start docker compose --profile notebooks up -d and set NOTEBOOK_KERNEL_MODE=jupyter_gateway.",
+                        "Deploy the backend on Railway (NOTEBOOK_KERNEL_MODE=local_python) or configure JUPYTER_GATEWAY_URL.",
                     ],
                 }
             ]

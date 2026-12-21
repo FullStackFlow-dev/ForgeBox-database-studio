@@ -11,6 +11,5 @@ httpx==0.28.1
 python-jose[cryptography]==3.3.0
 google-genai==1.2.0
 pytest==8.3.4
-# Optional (required only when NOTEBOOK_KERNEL_MODE=jupyter_gateway):
-# websockets==14.1
+websockets==14.1
 
