@@ -233,3 +233,18 @@ class MarketplaceExtensionRecord(Base):
     description: Mapped[str] = mapped_column(Text)
     installed: Mapped[bool] = mapped_column(Boolean, default=False)
 
+
+class NotebookRecord(Base):
+    __tablename__ = "fb_notebooks"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    title: Mapped[str] = mapped_column(String(160), default="Untitled Notebook")
+    connection_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    warehouse_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    nbformat_minor: Mapped[int] = mapped_column(Integer, default=5)
+    metadata_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    cells_json: Mapped[list] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now, onupdate=_utc_now)
+
+

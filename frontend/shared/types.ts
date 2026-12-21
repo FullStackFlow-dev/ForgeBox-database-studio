@@ -495,7 +495,7 @@ export interface AuditLogEntry {
   timestamp: string;
   actor: string;
   role?: string;
-  category: 'CONNECTION' | 'QUERY' | 'MODIFICATION' | 'ETL' | 'ADMIN' | 'IMPORT' | 'LAKEHOUSE' | 'GOVERNANCE';
+  category: 'CONNECTION' | 'QUERY' | 'MODIFICATION' | 'ETL' | 'ADMIN' | 'IMPORT' | 'LAKEHOUSE' | 'GOVERNANCE' | 'NOTEBOOK';
   action: string;
   target: string;
   source?: string;
@@ -537,3 +537,178 @@ export type AiTaskKind =
   | 'generate_quality_tests'
   | 'detect_antipatterns'
   | 'translate_dialect';
+
+// ==============================================================================
+// Notebooks (Jupyter nbformat 4.x Compatible) & Kernel Sessions
+// ==============================================================================
+
+export type NotebookKernelMode = 'local_python' | 'jupyter_gateway' | 'mock_sql';
+export type NotebookCellType = 'code' | 'markdown';
+export type NotebookCellLanguage = 'sql' | 'python' | 'json' | 'shell' | 'magic';
+export type EditorLanguage = NotebookCellLanguage | 'markdown';
+export type NotebookKernelState = 'idle' | 'busy' | 'starting' | 'disconnected' | 'error';
+
+export interface PythonPackageInfo {
+  name: string;
+  version: string;
+  scope: 'isolated' | 'gateway';
+}
+
+export interface NotebookSecretSummary {
+  key: string;
+  updatedAt: string;
+  masked: string;
+}
+
+export interface NotebookTableOutputData {
+  columns: SQLResultColumn[];
+  rows: unknown[][];
+  totalRows: number;
+  truncated?: boolean;
+  maskedColumns?: string[];
+  statement?: string;
+}
+
+export interface NotebookStreamOutput {
+  output_type: 'stream';
+  name: 'stdout' | 'stderr';
+  text: string[];
+}
+
+export interface NotebookDisplayOutput {
+  output_type: 'display_data' | 'execute_result';
+  execution_count?: number | null;
+  data: {
+    'text/plain'?: string[];
+    'text/markdown'?: string[];
+    'application/json'?: unknown;
+    'image/png'?: string;
+    'image/jpeg'?: string;
+    'image/svg+xml'?: string;
+    'application/vnd.forgebox.table+json'?: NotebookTableOutputData;
+    [mime: string]: unknown;
+  };
+  metadata?: Record<string, unknown>;
+}
+
+export interface NotebookErrorOutput {
+  output_type: 'error';
+  ename: string;
+  evalue: string;
+  traceback: string[];
+  line?: number;
+  engine?: string;
+  hint?: string;
+}
+
+export type NotebookOutput =
+  | NotebookStreamOutput
+  | NotebookDisplayOutput
+  | NotebookErrorOutput;
+
+export interface NotebookCellData {
+  id: string;
+  cell_type: NotebookCellType;
+  source: string[];
+  execution_count: number | null;
+  outputs: NotebookOutput[];
+  metadata: {
+    language?: NotebookCellLanguage;
+    collapsed?: boolean;
+    lastDurationMs?: number;
+    lastExecutedAt?: string;
+    lastEngine?: string;
+    [key: string]: unknown;
+  };
+}
+
+export interface NotebookMetadata {
+  kernelspec: {
+    name: string;
+    display_name: string;
+    language: string;
+  };
+  language_info: {
+    name: string;
+    version: string;
+  };
+  forgebox?: {
+    connectionId?: string;
+    warehouseId?: string;
+    description?: string;
+    kernelMode?: NotebookKernelMode;
+    [key: string]: unknown;
+  };
+  [key: string]: unknown;
+}
+
+export interface NotebookDocument {
+  id: string;
+  title: string;
+  connectionId?: string;
+  warehouseId?: string;
+  nbformat: 4;
+  nbformat_minor: 5;
+  metadata: NotebookMetadata;
+  cells: NotebookCellData[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface NotebookSummary {
+  id: string;
+  title: string;
+  connectionId?: string;
+  warehouseId?: string;
+  cellCount: number;
+  kernelName: string;
+  updatedAt: string;
+  createdAt: string;
+}
+
+export interface NotebookKernelSession {
+  id: string;
+  name: string;
+  notebookId?: string;
+  mode: NotebookKernelMode;
+  state: NotebookKernelState;
+  executionCount: number;
+  lastActivity: string;
+  message?: string;
+}
+
+export interface NotebookKernelsResponse {
+  mode: NotebookKernelMode;
+  gatewayConfigured: boolean;
+  gatewayReachable: boolean;
+  localPythonAvailable?: boolean;
+  pipAvailable?: boolean;
+  activePythonSessions?: number;
+  kernelStatus?: {
+    sessionKey: string;
+    connected: boolean;
+    state: NotebookKernelState;
+    pythonVersion: string;
+    pipAvailable: boolean;
+    pid: number | null;
+  } | null;
+  limits: {
+    timeoutMs: number;
+    maxRows: number;
+    maxOutputBytes: number;
+  };
+  kernels: NotebookKernelSession[];
+}
+
+export interface ExecuteNotebookCellResponse {
+  notebookId: string;
+  cellId: string;
+  execution_count: number;
+  status: 'ok' | 'error' | 'cancelled';
+  durationMs: number;
+  kernelMode: NotebookKernelMode;
+  outputs: NotebookOutput[];
+  maskedColumns?: string[];
+  cell: NotebookCellData;
+}
+

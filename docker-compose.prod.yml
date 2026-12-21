@@ -67,6 +67,11 @@ services:
       APP_ENV: production
       DATABASE_URL: postgresql://${POSTGRES_USER:?POSTGRES_USER must be set}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB must be set}
       REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set}@redis:6379/0
+      NOTEBOOK_KERNEL_MODE: ${NOTEBOOK_KERNEL_MODE:-jupyter_gateway}
+      JUPYTER_GATEWAY_URL: ${JUPYTER_GATEWAY_URL:-http://jupyter-gateway:8888}
+      JUPYTER_GATEWAY_TOKEN: ${JUPYTER_GATEWAY_TOKEN:-}
+      PYTHON_BIN: ${PYTHON_BIN:-python3}
+      FORGEBOX_PY_ENV: ${FORGEBOX_PY_ENV:-/opt/forgebox_packages}
     depends_on:
       postgres:
         condition: service_healthy
@@ -173,10 +178,44 @@ services:
       timeout: 5s
       retries: 3
 
+  jupyter-gateway:
+    build:
+      context: .
+      dockerfile: backend/python_runtime/Dockerfile
+    container_name: forgebox-prod-jupyter-gateway
+    profiles: ["notebooks"]
+    env_file:
+      - .env.prod
+    environment:
+      KG_AUTH_TOKEN: ${JUPYTER_GATEWAY_TOKEN:?JUPYTER_GATEWAY_TOKEN must be set when notebooks profile is enabled}
+      FORGEBOX_PY_ENV: /opt/forgebox_packages
+    volumes:
+      - jupyter_packages:/opt/forgebox_packages
+    networks:
+      - forgebox-prod-network
+    restart: unless-stopped
+    logging: *prod-logging
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2048M
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8888/api/status')\" || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
 volumes:
   postgres_data:
   redis_data:
   minio_data:
+  jupyter_packages:
 
 networks:
   forgebox-prod-network:

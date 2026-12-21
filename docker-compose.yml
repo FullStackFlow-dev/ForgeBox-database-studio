@@ -41,6 +41,9 @@ services:
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-forgebox}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/${POSTGRES_DB:-forgebox}
       REDIS_URL: redis://redis:6379/0
+      NOTEBOOK_KERNEL_MODE: ${NOTEBOOK_KERNEL_MODE:-mock_sql}
+      JUPYTER_GATEWAY_URL: ${JUPYTER_GATEWAY_URL:-http://jupyter-gateway:8888}
+      JUPYTER_GATEWAY_TOKEN: ${JUPYTER_GATEWAY_TOKEN:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -124,6 +127,33 @@ services:
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  jupyter-gateway:
+    image: jupyter/kernel-gateway:latest
+    container_name: forgebox-jupyter-gateway
+    profiles: ["notebooks"]
+    command: >
+      jupyter kernelgateway
+      --KernelGatewayApp.ip=0.0.0.0
+      --KernelGatewayApp.port=8888
+      --KernelGatewayApp.auth_token=${JUPYTER_GATEWAY_TOKEN:-}
+    environment:
+      KG_AUTH_TOKEN: ${JUPYTER_GATEWAY_TOKEN:-}
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+          cpus: "1.0"
+    networks:
+      - forgebox-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8888/api')\" || exit 1"]
       interval: 30s
       timeout: 5s
       retries: 3

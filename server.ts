@@ -27,6 +27,7 @@ import {
 } from './backend/services/lakehouseEngine.ts';
 import { buildLineageGraph } from './backend/services/sqlLineage.ts';
 import { runSqlAiAssist, type AiTaskKind } from './backend/ai/aiAssistant.ts';
+import { createNotebooksRouter } from './backend/api/notebooksRouter.ts';
 import type {
   AuthMode,
   ConnectionConfig,
@@ -150,7 +151,7 @@ function getTablesForConnection(connectionId: string): Map<string, TableData> | 
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '5mb' }));
+  app.use(express.json({ limit: '50mb' }));
 
   // Health & Server Config
   app.get('/health', (_req, res) => {
@@ -1568,6 +1569,17 @@ async function startServer() {
       res.status(status).json({ error: message });
     }
   });
+
+  // Integrated Jupyter Notebooks (nbformat 4.x + mock_sql / jupyter_gateway)
+  app.use(
+    '/api/notebooks',
+    createNotebooksRouter({
+      getSessionUser,
+      getEffectivePolicy,
+      runConnectionSql,
+      applyDynamicColumnMasking,
+    }),
+  );
 
   const httpServer = http.createServer(app);
 

@@ -60,6 +60,11 @@ services:
       APP_ENV: development
       DATABASE_URL: postgresql://${POSTGRES_USER:-forgebox_dev}:${POSTGRES_PASSWORD:-forgebox_dev_pass}@postgres:5432/${POSTGRES_DB:-forgebox_dev}
       REDIS_URL: redis://redis:6379/0
+      NOTEBOOK_KERNEL_MODE: ${NOTEBOOK_KERNEL_MODE:-jupyter_gateway}
+      JUPYTER_GATEWAY_URL: ${JUPYTER_GATEWAY_URL:-http://jupyter-gateway:8888}
+      JUPYTER_GATEWAY_TOKEN: ${JUPYTER_GATEWAY_TOKEN:-}
+      PYTHON_BIN: ${PYTHON_BIN:-python3}
+      FORGEBOX_PY_ENV: ${FORGEBOX_PY_ENV:-/opt/forgebox_packages}
     ports:
       - "${BACKEND_PORT:-8000}:8000"
     volumes:
@@ -140,11 +145,36 @@ services:
       timeout: 5s
       retries: 3
 
+  jupyter-gateway:
+    build:
+      context: .
+      dockerfile: backend/python_runtime/Dockerfile
+    container_name: forgebox-dev-jupyter-gateway
+    profiles: ["notebooks"]
+    env_file:
+      - .env.dev
+    environment:
+      KG_AUTH_TOKEN: ${JUPYTER_GATEWAY_TOKEN:-}
+      FORGEBOX_PY_ENV: /opt/forgebox_packages
+    volumes:
+      - jupyter_dev_packages:/opt/forgebox_packages
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - forgebox-dev-network
+    logging: *dev-logging
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8888/api/status')\" || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
 volumes:
   frontend_dev_node_modules:
   postgres_dev_data:
   redis_dev_data:
   minio_dev_data:
+  jupyter_dev_packages:
 
 networks:
   forgebox-dev-network:

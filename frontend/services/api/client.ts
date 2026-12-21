@@ -22,6 +22,18 @@ import type {
   MirahSyncJob,
   MirahTargetConfig,
   MonitoringSnapshot,
+  NotebookCellData,
+  NotebookCellLanguage,
+  NotebookCellType,
+  NotebookDocument,
+  NotebookKernelMode,
+  NotebookKernelSession,
+  NotebookKernelsResponse,
+  NotebookOutput,
+  NotebookSecretSummary,
+  NotebookSummary,
+  PythonPackageInfo,
+  ExecuteNotebookCellResponse,
   QualityRunHistoryItem,
   RbacPolicy,
   SavedScript,
@@ -549,4 +561,156 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  // Notebooks (Jupyter nbformat 4.x + mock_sql / jupyter_gateway)
+  getNotebooks: () =>
+    apiFetch<{
+      notebooks: NotebookSummary[];
+      kernelMode: NotebookKernelMode;
+      limits: { timeoutMs: number; maxRows: number; maxOutputBytes: number };
+    }>('/api/notebooks'),
+
+  createNotebook: (payload: {
+    title?: string;
+    connectionId?: string;
+    warehouseId?: string;
+    cells?: Partial<NotebookCellData>[];
+  }) =>
+    apiFetch<{ notebook: NotebookDocument }>('/api/notebooks', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getNotebook: (id: string) =>
+    apiFetch<{ notebook: NotebookDocument }>(`/api/notebooks/${encodeURIComponent(id)}`),
+
+  updateNotebook: (
+    id: string,
+    patch: {
+      title?: string;
+      connectionId?: string;
+      warehouseId?: string;
+      cells?: NotebookCellData[];
+    },
+  ) =>
+    apiFetch<{ notebook: NotebookDocument }>(`/api/notebooks/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  deleteNotebook: (id: string) =>
+    apiFetch<{ deleted: boolean }>(`/api/notebooks/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  importNotebook: (payload: { title?: string; content: string | Record<string, unknown> }) =>
+    apiFetch<{ notebook: NotebookDocument }>('/api/notebooks/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getNotebookExportUrl: (id: string) =>
+    `${API_BASE_URL}/api/notebooks/${encodeURIComponent(id)}/export`,
+
+  executeNotebookCell: (
+    notebookId: string,
+    cellId: string,
+    payload: {
+      source: string;
+      language: NotebookCellLanguage;
+      cell_type?: NotebookCellType;
+      connectionId?: string;
+      warehouseId?: string;
+      limit?: number;
+    },
+  ) =>
+    apiFetch<ExecuteNotebookCellResponse>(
+      `/api/notebooks/${encodeURIComponent(notebookId)}/cells/${encodeURIComponent(cellId)}/execute`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  getNotebookKernels: (notebookId?: string) =>
+    apiFetch<NotebookKernelsResponse>(
+      notebookId
+        ? `/api/notebooks/kernels?notebookId=${encodeURIComponent(notebookId)}`
+        : '/api/notebooks/kernels',
+    ),
+
+  manageNotebookKernel: (payload: {
+    action: 'start' | 'connect' | 'interrupt' | 'restart' | 'reconnect' | 'shutdown';
+    notebookId?: string;
+    kernelId?: string;
+    name?: string;
+  }) =>
+    apiFetch<{
+      ok: boolean;
+      action?: string;
+      pythonVersion?: string;
+      pipAvailable?: boolean;
+      kernel?: NotebookKernelSession | null;
+      message?: string;
+    }>('/api/notebooks/kernels', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteNotebookKernel: (kernelId?: string) =>
+    apiFetch<{ deleted: boolean }>(
+      kernelId
+        ? `/api/notebooks/kernels/${encodeURIComponent(kernelId)}`
+        : '/api/notebooks/kernels',
+      { method: 'DELETE' },
+    ),
+
+  // Isolated Python Package Manager
+  getNotebookPackages: () =>
+    apiFetch<{
+      packages: PythonPackageInfo[];
+      pipAvailable: boolean;
+      pythonVersion: string;
+    }>('/api/notebooks/packages'),
+
+  installNotebookPackage: (payload: { spec: string; upgrade?: boolean }) =>
+    apiFetch<{
+      status: 'ok' | 'error';
+      outputs: NotebookOutput[];
+      durationMs: number;
+      packages: PythonPackageInfo[];
+      error?: string;
+    }>('/api/notebooks/packages/install', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  uninstallNotebookPackage: (pkg: string) =>
+    apiFetch<{
+      status: 'ok' | 'error';
+      message: string;
+      packages: PythonPackageInfo[];
+    }>('/api/notebooks/packages/uninstall', {
+      method: 'POST',
+      body: JSON.stringify({ package: pkg }),
+    }),
+
+  // Write-only Notebook Secrets (for google.colab.userdata.get)
+  getNotebookSecrets: () =>
+    apiFetch<{ secrets: NotebookSecretSummary[] }>('/api/notebooks/secrets'),
+
+  saveNotebookSecret: (key: string, value: string) =>
+    apiFetch<{ secret: NotebookSecretSummary; secrets: NotebookSecretSummary[] }>(
+      `/api/notebooks/secrets/${encodeURIComponent(key)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ value }),
+      },
+    ),
+
+  deleteNotebookSecret: (key: string) =>
+    apiFetch<{ deleted: boolean; secrets: NotebookSecretSummary[] }>(
+      `/api/notebooks/secrets/${encodeURIComponent(key)}`,
+      { method: 'DELETE' },
+    ),
 };

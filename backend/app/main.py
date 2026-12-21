@@ -34,6 +34,7 @@ from app.models import (
     WorkspaceUserRecord,
 )
 from app.seed import DEFAULT_WORKSPACE_USER, DRIVERS, TEAMS
+from app.notebooks import router as notebooks_router
 
 raw_origins = os.getenv(
     "CORS_ORIGINS",
@@ -55,6 +56,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.include_router(notebooks_router)
 
 PROCESS_STARTED_AT = time.time()
 

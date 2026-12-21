@@ -1,8 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
   KeyRound,
   Lock,
   Plus,
@@ -37,13 +40,43 @@ export const DataGridViewer: React.FC<DataGridViewerProps> = ({
   const [localRows, setLocalRows] = useState<unknown[][]>(resultSet.rows);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [pushingMirah, setPushingMirah] = useState(false);
+  const [colWidths, setColWidths] = useState<Record<number, number>>({});
+  const [pageSize, setPageSize] = useState<number>(50);
+  const [page, setPage] = useState<number>(1);
+  const resizingRef = useRef<{ colIdx: number; startX: number; startWidth: number } | null>(null);
 
   // Sync if resultSet changes
   React.useEffect(() => {
     setLocalRows(resultSet.rows);
     setEditingCell(null);
     setSortCol(null);
+    setPage(1);
+    setColWidths({});
   }, [resultSet]);
+
+  React.useEffect(() => {
+    const onMove = (e: PointerEvent) => {
+      const r = resizingRef.current;
+      if (!r) return;
+      const next = Math.max(80, Math.min(640, r.startWidth + (e.clientX - r.startX)));
+      setColWidths((prev) => ({ ...prev, [r.colIdx]: next }));
+    };
+    const onUp = () => {
+      if (resizingRef.current) {
+        resizingRef.current = null;
+        document.body.style.cursor = '';
+        document.body.style.userSelect = '';
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, []);
 
   const indexedRows = useMemo(() => {
     let items = localRows.map((row, originalIndex) => ({ row, originalIndex }));
@@ -72,6 +105,34 @@ export const DataGridViewer: React.FC<DataGridViewerProps> = ({
     }
     return items;
   }, [localRows, filterText, sortCol, sortAsc]);
+
+  const totalPages = Math.max(1, Math.ceil(indexedRows.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pagedRows = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return indexedRows.slice(start, start + pageSize);
+  }, [indexedRows, safePage, pageSize]);
+
+  async function copyText(text: string, label: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setStatusNote(label);
+      setTimeout(() => setStatusNote(null), 1800);
+    } catch {
+      setStatusNote('Copie impossible');
+      setTimeout(() => setStatusNote(null), 1800);
+    }
+  }
+
+  function startResize(e: React.PointerEvent, colIdx: number) {
+    e.stopPropagation();
+    e.preventDefault();
+    const th = (e.currentTarget.parentElement as HTMLElement | null);
+    const startWidth = colWidths[colIdx] ?? th?.getBoundingClientRect().width ?? 160;
+    resizingRef.current = { colIdx, startX: e.clientX, startWidth };
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+  }
 
   function handleSort(colIdx: number) {
     if (sortCol === colIdx) {
@@ -252,7 +313,10 @@ export const DataGridViewer: React.FC<DataGridViewerProps> = ({
             <input
               type="text"
               value={filterText}
-              onChange={(e) => setFilterText(e.target.value)}
+              onChange={(e) => {
+                setFilterText(e.target.value);
+                setPage(1);
+              }}
               placeholder={t('grid.filter')}
               className={`pl-7 pr-2.5 py-1 rounded border text-xs outline-none w-48 ${
                 darkMode
@@ -381,37 +445,47 @@ export const DataGridViewer: React.FC<DataGridViewerProps> = ({
               >
                 #
               </th>
-              {resultSet.columns.map((col, idx) => (
-                <th
-                  key={`${col.name}-${idx}`}
-                  onClick={() => handleSort(idx)}
-                  className={`px-2.5 py-1.5 text-left border-b border-r select-none cursor-pointer whitespace-nowrap group ${borderCls} ${headerBg}`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 font-sans">
-                      {col.primaryKey && <KeyRound className="w-3 h-3 text-amber-500 shrink-0" />}
-                      {col.masked && (
-                        <span title="Masked by Dynamic RBAC PII Policy">
-                          <Lock className="w-3 h-3 text-rose-500 shrink-0" />
+              {resultSet.columns.map((col, idx) => {
+                const colWidth = colWidths[idx];
+                return (
+                  <th
+                    key={`${col.name}-${idx}`}
+                    onClick={() => handleSort(idx)}
+                    style={colWidth ? { width: colWidth, minWidth: colWidth, maxWidth: colWidth } : undefined}
+                    className={`relative px-2.5 py-1.5 text-left border-b border-r select-none cursor-pointer whitespace-nowrap group ${borderCls} ${headerBg}`}
+                  >
+                    <div className="flex items-center justify-between gap-2 pr-1.5">
+                      <div className="flex items-center gap-1.5 font-sans min-w-0 truncate">
+                        {col.primaryKey && <KeyRound className="w-3 h-3 text-amber-500 shrink-0" />}
+                        {col.masked && (
+                          <span title="Masked by Dynamic RBAC PII Policy">
+                            <Lock className="w-3 h-3 text-rose-500 shrink-0" />
+                          </span>
+                        )}
+                        <span className="font-semibold truncate">{col.label || col.name}</span>
+                        <span className="text-[10px] font-normal text-slate-400 shrink-0">
+                          {col.typeName}
                         </span>
-                      )}
-                      <span className="font-semibold">{col.label || col.name}</span>
-                      <span className="text-[10px] font-normal text-slate-400">
-                        {col.typeName}
-                      </span>
-                    </div>
-                    {sortCol === idx ? (
-                      sortAsc ? (
-                        <ArrowUp className="w-3 h-3 text-sky-500 shrink-0" />
+                      </div>
+                      {sortCol === idx ? (
+                        sortAsc ? (
+                          <ArrowUp className="w-3 h-3 text-sky-500 shrink-0" />
+                        ) : (
+                          <ArrowDown className="w-3 h-3 text-sky-500 shrink-0" />
+                        )
                       ) : (
-                        <ArrowDown className="w-3 h-3 text-sky-500 shrink-0" />
-                      )
-                    ) : (
-                      <ArrowUpDown className="w-3 h-3 opacity-0 group-hover:opacity-40 shrink-0" />
-                    )}
-                  </div>
-                </th>
-              ))}
+                        <ArrowUpDown className="w-3 h-3 opacity-0 group-hover:opacity-40 shrink-0" />
+                      )}
+                    </div>
+                    <div
+                      onPointerDown={(e) => startResize(e, idx)}
+                      onClick={(e) => e.stopPropagation()}
+                      title="Redimensionner la colonne"
+                      className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-sky-500/60"
+                    />
+                  </th>
+                );
+              })}
             </tr>
           </thead>
           <tbody>
@@ -425,80 +499,180 @@ export const DataGridViewer: React.FC<DataGridViewerProps> = ({
                 </td>
               </tr>
             ) : (
-              indexedRows.map(({ row, originalIndex }, displayIdx) => (
-                <tr
-                  key={originalIndex}
-                  className={`${
-                    darkMode
-                      ? displayIdx % 2 === 0
-                        ? 'bg-slate-900'
-                        : 'bg-slate-900/60'
-                      : displayIdx % 2 === 0
-                        ? 'bg-white'
-                        : 'bg-slate-50/70'
-                  } hover:bg-sky-500/10`}
-                >
-                  <td
-                    className={`px-2 py-1 text-right border-b border-r text-slate-400 select-none ${borderCls}`}
+              pagedRows.map(({ row, originalIndex }, displayIdx) => {
+                const absIdx = (safePage - 1) * pageSize + displayIdx;
+                const copyRowJson = () => {
+                  const obj: Record<string, unknown> = {};
+                  resultSet.columns.forEach((c, ci) => {
+                    obj[c.name] = row[ci];
+                  });
+                  copyText(JSON.stringify(obj, null, 2), `Ligne #${absIdx + 1} copiée (JSON)`);
+                };
+                return (
+                  <tr
+                    key={originalIndex}
+                    className={`group/row ${
+                      darkMode
+                        ? displayIdx % 2 === 0
+                          ? 'bg-slate-900'
+                          : 'bg-slate-900/60'
+                        : displayIdx % 2 === 0
+                          ? 'bg-white'
+                          : 'bg-slate-50/70'
+                    } hover:bg-sky-500/10`}
                   >
-                    {displayIdx + 1}
-                  </td>
-                  {resultSet.columns.map((col, colIdx) => {
-                    const val = row[colIdx];
-                    const isEditing =
-                      editingCell?.rowIdx === originalIndex && editingCell?.colIdx === colIdx;
-                    const isNum = col.dataKind === 'NUMERIC';
-                    const isBool = col.dataKind === 'BOOLEAN';
+                    <td
+                      className={`px-2 py-1 text-right border-b border-r text-slate-400 select-none whitespace-nowrap ${borderCls}`}
+                    >
+                      <span className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={copyRowJson}
+                          title="Copier la ligne (JSON)"
+                          className="opacity-0 group-hover/row:opacity-100 p-0.5 rounded hover:bg-sky-500/20 text-slate-400 hover:text-sky-500 cursor-pointer"
+                        >
+                          <Copy className="w-3 h-3" />
+                        </button>
+                        <span>{absIdx + 1}</span>
+                      </span>
+                    </td>
+                    {resultSet.columns.map((col, colIdx) => {
+                      const val = row[colIdx];
+                      const isEditing =
+                        editingCell?.rowIdx === originalIndex && editingCell?.colIdx === colIdx;
+                      const isNum = col.dataKind === 'NUMERIC';
+                      const isBool = col.dataKind === 'BOOLEAN';
+                      const colWidth = colWidths[colIdx];
 
-                    return (
-                      <td
-                        key={colIdx}
-                        onDoubleClick={() => startEdit(originalIndex, colIdx, val)}
-                        className={`px-2.5 py-1 border-b border-r max-w-xs truncate ${borderCls} ${
-                          isNum ? 'text-right' : 'text-left'
-                        } ${!resultSet.readOnly ? 'cursor-text' : ''}`}
-                        title={val === null || val === undefined ? 'NULL' : String(val)}
-                      >
-                        {isEditing ? (
-                          <input
-                            autoFocus
-                            value={editValue}
-                            onChange={(e) => setEditValue(e.target.value)}
-                            onBlur={() => commitEdit(originalIndex, colIdx)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') commitEdit(originalIndex, colIdx);
-                              if (e.key === 'Escape') setEditingCell(null);
-                            }}
-                            className={`w-full px-1 py-0.5 rounded border outline-none ${
-                              darkMode
-                                ? 'bg-slate-800 border-sky-500 text-white'
-                                : 'bg-white border-sky-600 text-slate-900'
-                            }`}
-                          />
-                        ) : val === null || val === undefined ? (
-                          <span className="italic text-slate-400">[NULL]</span>
-                        ) : isBool ? (
-                          <span
-                            className={`inline-block px-1.5 py-0.2 rounded text-[11px] font-sans font-medium ${
-                              val
-                                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                                : 'bg-slate-500/15 text-slate-500'
-                            }`}
-                          >
-                            {String(val)}
-                          </span>
-                        ) : (
-                          <span>{String(val)}</span>
-                        )}
-                      </td>
-                    );
-                  })}
-                </tr>
-              ))
+                      return (
+                        <td
+                          key={colIdx}
+                          onDoubleClick={() => startEdit(originalIndex, colIdx, val)}
+                          style={colWidth ? { width: colWidth, minWidth: colWidth, maxWidth: colWidth } : undefined}
+                          className={`group/cell relative px-2.5 py-1 border-b border-r max-w-xs truncate ${borderCls} ${
+                            isNum ? 'text-right' : 'text-left'
+                          } ${!resultSet.readOnly ? 'cursor-text' : ''}`}
+                          title={val === null || val === undefined ? 'NULL' : String(val)}
+                        >
+                          {isEditing ? (
+                            <input
+                              autoFocus
+                              value={editValue}
+                              onChange={(e) => setEditValue(e.target.value)}
+                              onBlur={() => commitEdit(originalIndex, colIdx)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') commitEdit(originalIndex, colIdx);
+                                if (e.key === 'Escape') setEditingCell(null);
+                              }}
+                              className={`w-full px-1 py-0.5 rounded border outline-none ${
+                                darkMode
+                                  ? 'bg-slate-800 border-sky-500 text-white'
+                                  : 'bg-white border-sky-600 text-slate-900'
+                              }`}
+                            />
+                          ) : (
+                            <div className="flex items-center justify-between gap-1 min-w-0">
+                              <span className="truncate flex-1">
+                                {val === null || val === undefined ? (
+                                  <span className="italic text-slate-400">[NULL]</span>
+                                ) : isBool ? (
+                                  <span
+                                    className={`inline-block px-1.5 py-0.2 rounded text-[11px] font-sans font-medium ${
+                                      val
+                                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                        : 'bg-slate-500/15 text-slate-500'
+                                    }`}
+                                  >
+                                    {String(val)}
+                                  </span>
+                                ) : (
+                                  String(val)
+                                )}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  copyText(
+                                    val === null || val === undefined ? '' : String(val),
+                                    `Cellule copiée`,
+                                  );
+                                }}
+                                title="Copier la cellule"
+                                className="opacity-0 group-hover/cell:opacity-100 p-0.5 rounded hover:bg-sky-500/20 text-slate-400 hover:text-sky-500 shrink-0 cursor-pointer"
+                              >
+                                <Copy className="w-2.5 h-2.5" />
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>
       </div>
+
+      {/* Pagination Footer */}
+      {indexedRows.length > 0 && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 px-3 py-1 border-t text-[11px] shrink-0 ${borderCls} ${
+            darkMode ? 'bg-slate-900 text-slate-400' : 'bg-slate-50 text-slate-600'
+          }`}
+        >
+          <div className="flex items-center gap-2 tabular-nums">
+            <span>
+              {(safePage - 1) * pageSize + 1}–{Math.min(safePage * pageSize, indexedRows.length)} sur{' '}
+              {indexedRows.length}
+            </span>
+            <select
+              aria-label="Lignes par page"
+              value={pageSize}
+              onChange={(e) => {
+                setPageSize(Number(e.target.value));
+                setPage(1);
+              }}
+              className={`px-1.5 py-0.5 rounded border text-[11px] outline-none ${
+                darkMode
+                  ? 'bg-slate-800 border-slate-700 text-slate-200'
+                  : 'bg-white border-slate-300 text-slate-700'
+              }`}
+            >
+              <option value={25}>25 / page</option>
+              <option value={50}>50 / page</option>
+              <option value={100}>100 / page</option>
+              <option value={250}>250 / page</option>
+            </select>
+          </div>
+
+          <div className="flex items-center gap-1 tabular-nums">
+            <button
+              type="button"
+              disabled={safePage <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              className="p-1 rounded hover:bg-slate-500/15 disabled:opacity-30 cursor-pointer"
+              title="Page précédente"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+            <span className="px-1.5 font-mono">
+              {safePage} / {totalPages}
+            </span>
+            <button
+              type="button"
+              disabled={safePage >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              className="p-1 rounded hover:bg-slate-500/15 disabled:opacity-30 cursor-pointer"
+              title="Page suivante"
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

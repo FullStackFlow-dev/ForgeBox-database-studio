@@ -13,6 +13,8 @@ import type {
   MarketplaceExtension,
   MirahPushLog,
   MirahSyncJob,
+  NotebookDocument,
+  NotebookKernelSession,
   QualityRunHistoryItem,
   RbacPolicy,
   SavedScript,
@@ -690,6 +692,11 @@ class ForgeBoxStore {
   // Data Quality Rules & Compliance History
   qualityRules = new Map<string, DataQualityRule>();
   qualityHistory: QualityRunHistoryItem[] = [];
+
+  // Notebooks (nbformat 4.x) & Kernel Sessions (starts empty: zero pre-filled code)
+  notebooks = new Map<string, NotebookDocument>();
+  notebookKernels = new Map<string, NotebookKernelSession>();
+  notebookCancelledCells = new Set<string>();
 
   // RBAC Policies & Role Switcher Sessions
   rbacPolicies: RbacPolicy[] = [

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
   Cpu,
   Database,
@@ -10,9 +11,12 @@ import {
   GripHorizontal,
   History,
   Lock,
+  Map,
+  MessageSquareText,
   Play,
   RotateCcw,
   Save,
+  Search,
   Sparkles,
   Square,
   Star,
@@ -22,15 +26,33 @@ import {
 import type {
   ComputeWarehouse,
   ConnectionConfig,
+  EditorLanguage,
   ExplainPlanNode,
+  NotebookErrorOutput,
+  NotebookOutput,
   SQLExecuteInfo,
   SqlHistoryEntry,
 } from '../../shared/types';
 import { api, type NavigatorSchema } from '../../services/api/client';
 import { DataGridViewer } from '../explorer/DataGridViewer';
-import { SqlCodeEditor } from './SqlCodeEditor';
+import { SqlCodeEditor, type MonacoEditorHandle } from './SqlCodeEditor';
 import { ConnectorLogo } from '../connections/ConnectorLogo';
 import { useI18n } from '../../shared/i18n';
+import {
+  dispatchSqlEditorExecution,
+  getEditorLanguageLabel,
+  type DispatchMessage,
+} from '../editor/executionDispatcher';
+import {
+  ExecutionConsole,
+  MessagesPanel,
+  StructuredErrorCard,
+} from '../editor/ExecutionConsole';
+import {
+  MarkdownRenderer,
+  MarkdownViewToggle,
+  type MarkdownViewMode,
+} from '../editor/MarkdownRenderer';
 
 interface SqlEditorTabProps {
   tabId: string;
@@ -118,6 +140,17 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
 }) => {
   const { t, lang } = useI18n();
   const [sql, setSql] = useState(initialSql);
+  const [editorLanguage, setEditorLanguage] = useState<EditorLanguage>('sql');
+  const [mdViewMode, setMdViewMode] = useState<MarkdownViewMode>('split');
+  const [showMinimap, setShowMinimap] = useState<boolean>(() => {
+    return localStorage.getItem('fb_editor_minimap') === '1';
+  });
+  const [cursorInfo, setCursorInfo] = useState({ line: 1, column: 1, selectionLength: 0 });
+  const [lastDurationMs, setLastDurationMs] = useState<number | null>(null);
+  const [lastStatus, setLastStatus] = useState<'idle' | 'running' | 'ok' | 'error' | 'preview'>('idle');
+  const [consoleOutputs, setConsoleOutputs] = useState<NotebookOutput[]>([]);
+  const [messages, setMessages] = useState<DispatchMessage[]>([]);
+  const [errors, setErrors] = useState<NotebookErrorOutput[]>([]);
   const [connectionId, setConnectionId] = useState(
     initialConnectionId || connections[0]?.id || '',
   );
@@ -128,7 +161,9 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
   const [explainNodes, setExplainNodes] = useState<ExplainPlanNode[] | null>(null);
   const [historyList, setHistoryList] = useState<SqlHistoryEntry[]>([]);
   const [comparePlanIds, setComparePlanIds] = useState<string[]>([]);
-  const [bottomMode, setBottomMode] = useState<'results' | 'explain' | 'history'>('results');
+  const [bottomMode, setBottomMode] = useState<
+    'results' | 'messages' | 'errors' | 'explain' | 'history'
+  >('results');
   const [activeResultIdx, setActiveResultIdx] = useState(0);
   const [savingName, setSavingName] = useState<string | null>(null);
   const [schemas, setSchemas] = useState<NavigatorSchema[]>([]);
@@ -138,6 +173,7 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
   });
   const [isDraggingSplit, setIsDraggingSplit] = useState(false);
   const splitContainerRef = useRef<HTMLDivElement>(null);
+  const editorRef = useRef<MonacoEditorHandle | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const activeExecutionIdRef = useRef<string | null>(null);
 
@@ -215,48 +251,97 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
 
   const activeWarehouse = warehouses.find((w) => w.id === warehouseId);
 
-  async function runQuery(customSql?: string, targetConnId?: string) {
+  async function runQuery(customSql?: string, targetConnId?: string, overrideLang?: EditorLanguage) {
     const targetSql = (customSql ?? sql).trim();
     const cid = targetConnId || connectionId;
-    if (!cid || !targetSql) return;
+    const langToUse = overrideLang ?? editorLanguage;
+    if (!targetSql) return;
+
     const controller = new AbortController();
     const executionId = `exec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     abortControllerRef.current = controller;
     activeExecutionIdRef.current = executionId;
 
     setExecuting(true);
-    setBottomMode('results');
+    setLastStatus('running');
     try {
       const limit = activeWarehouse?.maxRows ?? 500;
-      const res = await api.executeSql(cid, targetSql, limit, {
+      const dispatched = await dispatchSqlEditorExecution({
+        source: targetSql,
+        selectedLanguage: langToUse,
+        connectionId: cid,
+        limit,
         warehouseId,
         executionId,
         signal: controller.signal,
       });
-      setExecInfo(res);
-      if (res.explainNodes) setExplainNodes(res.explainNodes);
-      setActiveResultIdx(0);
-      loadHistory();
+
+      setLastDurationMs(dispatched.durationMs);
+      setMessages((prev) => [...dispatched.messages, ...prev].slice(0, 50));
+
+      if (dispatched.kind === 'sql' && dispatched.sqlInfo) {
+        setExecInfo(dispatched.sqlInfo);
+        setConsoleOutputs([]);
+        if (dispatched.sqlInfo.explainNodes) setExplainNodes(dispatched.sqlInfo.explainNodes);
+        setActiveResultIdx(0);
+        loadHistory();
+        if (dispatched.errorOutput) {
+          setErrors([dispatched.errorOutput]);
+          setLastStatus('error');
+          setBottomMode('errors');
+        } else {
+          setErrors([]);
+          setLastStatus('ok');
+          setBottomMode('results');
+        }
+      } else {
+        setExecInfo(null);
+        setConsoleOutputs(dispatched.outputs);
+        if (dispatched.errorOutput) {
+          setErrors([dispatched.errorOutput]);
+          setLastStatus('error');
+          setBottomMode('errors');
+        } else {
+          setErrors([]);
+          setLastStatus(dispatched.status === 'preview' ? 'preview' : 'ok');
+          setBottomMode('results');
+        }
+      }
     } catch (err) {
       const isAbort = err instanceof DOMException && err.name === 'AbortError';
+      const errMsg = isAbort
+        ? lang === 'fr'
+          ? 'Requête annulée par l’utilisateur'
+          : 'Query cancelled by user'
+        : err instanceof Error
+          ? err.message
+          : 'Execution failed';
+      const errOut: NotebookErrorOutput = {
+        output_type: 'error',
+        ename: isAbort ? 'QueryCancelledError' : 'DatabaseExecutionError',
+        evalue: errMsg,
+        engine: 'ForgeBox Execution Dispatcher',
+        traceback: [errMsg],
+      };
+      setErrors([errOut]);
+      setConsoleOutputs([errOut]);
+      setLastStatus('error');
+      setBottomMode('errors');
+      setMessages((prev) => [
+        {
+          level: isAbort ? 'warning' : 'error',
+          engine: 'ForgeBox Execution Dispatcher',
+          text: errMsg,
+          timestamp: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
       setExecInfo({
-        statusMessage: isAbort
-          ? lang === 'fr'
-            ? 'Requête annulée par l’utilisateur'
-            : 'Query cancelled by user'
-          : err instanceof Error
-            ? err.message
-            : 'Execution failed',
+        statusMessage: errMsg,
         duration: 0,
         results: [],
         cancelled: isAbort,
-        error: isAbort
-          ? lang === 'fr'
-            ? 'Requête annulée'
-            : 'Query cancelled'
-          : err instanceof Error
-            ? err.message
-            : 'Execution failed',
+        error: errMsg,
       });
     } finally {
       setExecuting(false);
@@ -273,8 +358,9 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
   }
 
   async function runSelected() {
-    const sel = window.getSelection()?.toString().trim();
-    await runQuery(sel || sql);
+    const monacoSel = editorRef.current?.getSelectedText()?.trim();
+    const domSel = window.getSelection()?.toString().trim();
+    await runQuery(monacoSel || domSel || sql);
   }
 
   async function runParallel() {
@@ -310,7 +396,7 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
   }
 
   async function runExplain() {
-    if (!connectionId || !sql.trim()) return;
+    if (!connectionId || !sql.trim() || editorLanguage !== 'sql') return;
     const res = await api.explainSql(connectionId, sql);
     setExplainNodes(res.nodes);
     setBottomMode('explain');
@@ -348,7 +434,7 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             onClick={() => runQuery()}
-            disabled={executing || !connectionId}
+            disabled={executing || (editorLanguage === 'sql' && !connectionId)}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-semibold shadow-sm cursor-pointer whitespace-nowrap"
             title={t('sql.execute_tip')}
           >
@@ -367,9 +453,36 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
             </button>
           )}
 
+          {/* Language Selector */}
+          <select
+            aria-label="Langage de l’éditeur"
+            value={editorLanguage}
+            onChange={(e) => setEditorLanguage(e.target.value as EditorLanguage)}
+            className={`px-2 py-1.5 rounded border text-xs font-mono font-semibold outline-none cursor-pointer ${
+              darkMode
+                ? 'bg-slate-800 border-slate-700 text-sky-300'
+                : 'bg-white border-slate-300 text-sky-800'
+            }`}
+          >
+            <option value="sql">SQL</option>
+            <option value="python">Python</option>
+            <option value="markdown">Markdown</option>
+            <option value="json">JSON</option>
+            <option value="shell">Shell</option>
+            <option value="magic">Jupyter Magic</option>
+          </select>
+
+          {editorLanguage === 'markdown' && (
+            <MarkdownViewToggle
+              mode={mdViewMode}
+              onChange={setMdViewMode}
+              darkMode={darkMode}
+            />
+          )}
+
           <button
             onClick={runSelected}
-            disabled={executing || !connectionId}
+            disabled={executing || (editorLanguage === 'sql' && !connectionId)}
             className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded border text-xs font-medium cursor-pointer whitespace-nowrap ${
               darkMode
                 ? 'border-slate-700 hover:bg-slate-800 text-slate-200'
@@ -380,46 +493,90 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
             {t('sql.selection')}
           </button>
 
-          <button
-            onClick={runParallel}
-            disabled={executing || !connectionId}
-            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded border text-xs font-medium cursor-pointer whitespace-nowrap ${
-              darkMode
-                ? 'border-slate-700 hover:bg-slate-800 text-slate-200'
-                : 'border-slate-300 bg-white hover:bg-slate-100 text-slate-700'
-            }`}
-            title={t('sql.parallel_tip')}
-          >
-            <Zap className="w-3 h-3 text-amber-500" />
-            {t('sql.parallel')}
-          </button>
+          {editorLanguage === 'sql' && (
+            <>
+              <button
+                onClick={runParallel}
+                disabled={executing || !connectionId}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded border text-xs font-medium cursor-pointer whitespace-nowrap ${
+                  darkMode
+                    ? 'border-slate-700 hover:bg-slate-800 text-slate-200'
+                    : 'border-slate-300 bg-white hover:bg-slate-100 text-slate-700'
+                }`}
+                title={t('sql.parallel_tip')}
+              >
+                <Zap className="w-3 h-3 text-amber-500" />
+                {t('sql.parallel')}
+              </button>
+
+              <button
+                onClick={runExplain}
+                disabled={!connectionId || !sql.trim()}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded border text-xs font-medium cursor-pointer whitespace-nowrap ${
+                  darkMode
+                    ? 'border-slate-700 hover:bg-slate-800 text-slate-200'
+                    : 'border-slate-300 bg-white hover:bg-slate-100 text-slate-700'
+                }`}
+                title={t('sql.explain_tip')}
+              >
+                <Activity className="w-3 h-3 text-sky-500" />
+                {t('sql.explain')}
+              </button>
+            </>
+          )}
 
           <button
-            onClick={runExplain}
-            disabled={!connectionId || !sql.trim()}
-            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded border text-xs font-medium cursor-pointer whitespace-nowrap ${
-              darkMode
-                ? 'border-slate-700 hover:bg-slate-800 text-slate-200'
-                : 'border-slate-300 bg-white hover:bg-slate-100 text-slate-700'
-            }`}
-            title={t('sql.explain_tip')}
-          >
-            <Activity className="w-3 h-3 text-sky-500" />
-            {t('sql.explain')}
-          </button>
-
-          <button
-            onClick={() => setSql((prev) => formatSqlClient(prev))}
+            onClick={() => {
+              if (editorLanguage === 'sql') {
+                setSql((prev) => formatSqlClient(prev));
+              } else {
+                editorRef.current?.formatDocument();
+              }
+            }}
             disabled={!sql.trim()}
             className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded border text-xs font-medium cursor-pointer whitespace-nowrap ${
               darkMode
                 ? 'border-slate-700 hover:bg-slate-800 text-slate-200'
                 : 'border-slate-300 bg-white hover:bg-slate-100 text-slate-700'
             }`}
-            title={lang === 'fr' ? 'Formater le SQL' : 'Format SQL'}
+            title={lang === 'fr' ? 'Formater le code' : 'Format code'}
           >
             <Wand2 className="w-3 h-3 text-indigo-500" />
             {lang === 'fr' ? 'Formater' : 'Format'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => editorRef.current?.openFind()}
+            className={`inline-flex items-center gap-1 px-2 py-1.5 rounded border text-xs cursor-pointer ${
+              darkMode
+                ? 'border-slate-700 hover:bg-slate-800 text-slate-300'
+                : 'border-slate-300 bg-white hover:bg-slate-100 text-slate-600'
+            }`}
+            title="Rechercher / Remplacer (Ctrl+F)"
+          >
+            <Search className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowMinimap((prev) => {
+                const next = !prev;
+                localStorage.setItem('fb_editor_minimap', next ? '1' : '0');
+                return next;
+              });
+            }}
+            className={`inline-flex items-center gap-1 px-2 py-1.5 rounded border text-xs cursor-pointer ${
+              showMinimap
+                ? 'border-sky-500 bg-sky-500/15 text-sky-500'
+                : darkMode
+                  ? 'border-slate-700 hover:bg-slate-800 text-slate-300'
+                  : 'border-slate-300 bg-white hover:bg-slate-100 text-slate-600'
+            }`}
+            title="Afficher / masquer la minimap"
+          >
+            <Map className="w-3.5 h-3.5" />
           </button>
 
           {/* Target Connection Selector */}
@@ -570,14 +727,61 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
 
       {/* Resizable Split Workspace: SQL Editor (top) + Results/Explain/History (bottom) */}
       <div ref={splitContainerRef} className="flex-1 flex flex-col min-h-0">
-        <div style={{ height: `${editorPercent}%` }} className="min-h-24 shrink-0">
-          <SqlCodeEditor
-            value={sql}
-            onChange={setSql}
-            onExecute={() => runQuery()}
-            schemas={schemas}
-            darkMode={darkMode}
-          />
+        <div style={{ height: `${editorPercent}%` }} className="min-h-24 shrink-0 overflow-hidden">
+          {editorLanguage === 'markdown' && mdViewMode === 'preview' ? (
+            <div
+              className={`h-full overflow-y-auto cb-scrollbar p-4 ${
+                darkMode ? 'bg-slate-950' : 'bg-white'
+              }`}
+            >
+              <MarkdownRenderer source={sql} darkMode={darkMode} />
+            </div>
+          ) : editorLanguage === 'markdown' && mdViewMode === 'split' ? (
+            <div className="h-full grid grid-cols-1 md:grid-cols-2 min-h-0">
+              <div className={`min-h-0 border-r ${borderCls}`}>
+                <SqlCodeEditor
+                  ref={editorRef}
+                  value={sql}
+                  onChange={setSql}
+                  onExecute={(selOnly) => (selOnly ? runSelected() : runQuery())}
+                  schemas={schemas}
+                  darkMode={darkMode}
+                  language="markdown"
+                  minimap={showMinimap}
+                  onCursorChange={setCursorInfo}
+                  placeholder="Écrivez votre documentation Markdown (GFM)..."
+                />
+              </div>
+              <div
+                className={`h-full overflow-y-auto cb-scrollbar p-4 ${
+                  darkMode ? 'bg-slate-950' : 'bg-white'
+                }`}
+              >
+                <MarkdownRenderer source={sql} darkMode={darkMode} />
+              </div>
+            </div>
+          ) : (
+            <SqlCodeEditor
+              ref={editorRef}
+              value={sql}
+              onChange={setSql}
+              onExecute={(selOnly) => (selOnly ? runSelected() : runQuery())}
+              schemas={schemas}
+              darkMode={darkMode}
+              language={editorLanguage}
+              minimap={showMinimap}
+              onCursorChange={setCursorInfo}
+              placeholder={
+                editorLanguage === 'sql'
+                  ? 'Saisissez une requête SQL... (Ctrl+Entrée pour exécuter)'
+                  : editorLanguage === 'json'
+                    ? 'Saisissez un document JSON à valider...'
+                    : editorLanguage === 'markdown'
+                      ? 'Saisissez du Markdown...'
+                      : 'Saisissez votre script...'
+              }
+            />
+          )}
         </div>
 
         {/* Draggable Horizontal Splitter */}
@@ -667,6 +871,36 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
               </button>
 
               <button
+                onClick={() => setBottomMode('messages')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium cursor-pointer ${
+                  bottomMode === 'messages'
+                    ? darkMode
+                      ? 'bg-slate-800 text-sky-400'
+                      : 'bg-white text-sky-700 shadow-2xs'
+                    : 'text-slate-500 hover:bg-slate-500/10'
+                }`}
+              >
+                <MessageSquareText className="w-3 h-3" />
+                Messages ({messages.length})
+              </button>
+
+              <button
+                onClick={() => setBottomMode('errors')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium cursor-pointer ${
+                  bottomMode === 'errors'
+                    ? darkMode
+                      ? 'bg-slate-800 text-rose-400'
+                      : 'bg-white text-rose-700 shadow-2xs'
+                    : errors.length > 0
+                      ? 'text-rose-500 hover:bg-rose-500/10'
+                      : 'text-slate-500 hover:bg-slate-500/10'
+                }`}
+              >
+                <AlertTriangle className="w-3 h-3" />
+                Erreurs ({errors.length})
+              </button>
+
+              <button
                 onClick={runExplain}
                 className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium cursor-pointer ${
                   bottomMode === 'explain'
@@ -730,7 +964,21 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
           </div>
 
           <div className="flex-1 min-h-0 overflow-auto cb-scrollbar">
-            {bottomMode === 'explain' ? (
+            {bottomMode === 'messages' ? (
+              <div className="p-4">
+                <MessagesPanel messages={messages} darkMode={darkMode} />
+              </div>
+            ) : bottomMode === 'errors' ? (
+              <div className="p-4 space-y-3">
+                {errors.length === 0 ? (
+                  <p className="text-xs italic text-slate-400">Aucune erreur détectée.</p>
+                ) : (
+                  errors.map((err, idx) => (
+                    <StructuredErrorCard key={idx} error={err} darkMode={darkMode} />
+                  ))
+                )}
+              </div>
+            ) : bottomMode === 'explain' ? (
               <div className="p-4 space-y-4 text-xs">
                 <div className="flex items-center justify-between">
                   <div className="font-semibold">{t('sql.explain_heading')}</div>
@@ -923,6 +1171,10 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
                   })
                 )}
               </div>
+            ) : consoleOutputs.length > 0 ? (
+              <div className="p-4">
+                <ExecutionConsole outputs={consoleOutputs} darkMode={darkMode} />
+              </div>
             ) : !execInfo ? (
               <div className="h-full flex flex-col items-center justify-center text-slate-400 text-xs gap-2 p-6">
                 <Play className="w-7 h-7 opacity-30" />
@@ -936,8 +1188,17 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
                 </p>
               </div>
             ) : execInfo.error && execInfo.results.length === 0 ? (
-              <div className="p-4 m-4 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-400 text-xs font-mono">
-                {t('sql.error_prefix')} {execInfo.error}
+              <div className="p-4">
+                <StructuredErrorCard
+                  error={{
+                    output_type: 'error',
+                    ename: execInfo.cancelled ? 'QueryCancelledError' : 'DatabaseExecutionError',
+                    evalue: execInfo.error,
+                    engine: execInfo.warehouseName || 'ForgeBox SQL Engine',
+                    traceback: [execInfo.error],
+                  }}
+                  darkMode={darkMode}
+                />
               </div>
             ) : execInfo.results[activeResultIdx]?.resultSet ? (
               <DataGridViewer
@@ -964,6 +1225,56 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
               </div>
             ) : null}
           </div>
+        </div>
+      </div>
+
+      {/* VS Code-style Status Bar */}
+      <div
+        className={`flex flex-wrap items-center justify-between gap-3 px-3 py-1 border-t text-[11px] font-mono shrink-0 ${borderCls} ${
+          darkMode ? 'bg-slate-900 text-slate-400' : 'bg-slate-100 text-slate-600'
+        }`}
+      >
+        <div className="flex items-center gap-3">
+          <span className="font-semibold text-sky-600 dark:text-sky-400">
+            {getEditorLanguageLabel(editorLanguage)}
+          </span>
+          <span className="truncate max-w-[200px]">
+            {connections.find((c) => c.id === connectionId)?.name || 'Aucune connexion'}
+          </span>
+          <span>
+            Ln {cursorInfo.line}, Col {cursorInfo.column}
+            {cursorInfo.selectionLength > 0 ? ` (${cursorInfo.selectionLength} sel)` : ''}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-3 tabular-nums">
+          <span
+            className={
+              lastStatus === 'error'
+                ? 'text-rose-500 font-semibold'
+                : lastStatus === 'running'
+                  ? 'text-amber-500 font-semibold'
+                  : lastStatus === 'ok'
+                    ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                    : lastStatus === 'preview'
+                      ? 'text-violet-500 font-semibold'
+                      : ''
+            }
+          >
+            {lastStatus === 'running'
+              ? 'Exécution...'
+              : lastStatus === 'ok'
+                ? 'Succès'
+                : lastStatus === 'error'
+                  ? 'Erreur'
+                  : lastStatus === 'preview'
+                    ? 'Aperçu'
+                    : 'Prêt'}
+          </span>
+          {lastDurationMs !== null && <span>{lastDurationMs} ms</span>}
+          {activeWarehouse && editorLanguage === 'sql' && (
+            <span className="text-cyan-600 dark:text-cyan-400">{activeWarehouse.size}</span>
+          )}
         </div>
       </div>
     </div>

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   BookOpen,
+  BookOpenText,
   Boxes,
   Database,
   Download,
@@ -57,9 +58,11 @@ import { MonitoringView } from '../modules/administration/MonitoringView';
 import { GovernanceSuiteView } from '../modules/administration/GovernanceSuiteView';
 import { MarketplaceView } from '../modules/administration/MarketplaceView';
 import { AiAssistantView } from '../modules/ai/AiAssistantView';
+import { NotebooksView } from '../modules/notebooks/NotebooksView';
 
 type StudioModuleId =
   | 'workspace'
+  | 'notebooks'
   | 'connections'
   | 'modeling'
   | 'query_builder'
@@ -360,6 +363,7 @@ export function App() {
     matches: StudioModuleId[];
   }> = [
     { label: t('nav.workspace'), target: 'workspace', matches: ['workspace', 'connections'] },
+    { label: t('nav.notebooks'), target: 'notebooks', matches: ['notebooks'] },
     { label: t('nav.modeling'), target: 'modeling', matches: ['modeling', 'query_builder'] },
     { label: t('nav.etl_prep'), target: 'etl', matches: ['etl', 'preparation', 'import', 'export'] },
     {
@@ -382,6 +386,7 @@ export function App() {
       title: t('rail.group.core'),
       items: [
         { id: 'workspace', label: t('rail.workspace'), icon: <FileCode2 className="w-3.5 h-3.5" /> },
+        { id: 'notebooks', label: t('rail.notebooks'), icon: <BookOpenText className="w-3.5 h-3.5" /> },
         { id: 'connections', label: t('rail.connections'), icon: <Server className="w-3.5 h-3.5" /> },
       ],
     },
@@ -844,6 +849,12 @@ export function App() {
                 </div>
               </main>
             </>
+          )}
+
+          {activeModule === 'notebooks' && (
+            <main className="flex-1 min-w-0 min-h-0">
+              <NotebooksView connections={connections} darkMode={darkMode} />
+            </main>
           )}
 
           {activeModule === 'connections' && (
