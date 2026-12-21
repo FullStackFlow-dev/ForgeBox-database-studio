@@ -59,6 +59,7 @@ export const NotebooksView: React.FC<NotebooksViewProps> = ({
   const [isSaving, setIsSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [quickUri, setQuickUri] = useState('');
   const interruptRef = useRef(false);
   const emptyImportRef = useRef<HTMLInputElement>(null);
 
@@ -389,6 +390,7 @@ export const NotebooksView: React.FC<NotebooksViewProps> = ({
         language,
         cell_type: 'code',
         connectionId: doc.connectionId || connections[0]?.id,
+        connectionUri: quickUri.trim() || undefined,
         warehouseId: doc.warehouseId || warehouses[0]?.id,
       });
       setActiveDoc((prev) => {
@@ -743,6 +745,8 @@ export const NotebooksView: React.FC<NotebooksViewProps> = ({
               onInsertExample={handleInsertExample}
               onImportFile={handleImportFile}
               onExport={handleExport}
+              quickUri={quickUri}
+              onQuickUriChange={setQuickUri}
             />
 
             <div className="flex-1 overflow-y-auto cb-scrollbar p-4 space-y-3">

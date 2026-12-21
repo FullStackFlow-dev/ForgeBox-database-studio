@@ -117,6 +117,12 @@ def ensure_schema() -> bool:
                 "ALTER TABLE fb_etl_pipelines ADD COLUMN IF NOT EXISTS tasks JSON DEFAULT '[]'::json",
                 "ALTER TABLE fb_etl_pipelines ADD COLUMN IF NOT EXISTS structured_logs JSON DEFAULT '[]'::json",
                 "ALTER TABLE fb_etl_pipelines ADD COLUMN IF NOT EXISTS schema_evolution_preview JSON DEFAULT '[]'::json",
+                "ALTER TABLE fb_connections ADD COLUMN IF NOT EXISTS has_password BOOLEAN DEFAULT FALSE",
+                "ALTER TABLE fb_connections ADD COLUMN IF NOT EXISTS encrypted_password TEXT",
+                "ALTER TABLE fb_connections ADD COLUMN IF NOT EXISTS encrypted_connection_string TEXT",
+                "ALTER TABLE fb_connections ADD COLUMN IF NOT EXISTS masked_connection_string TEXT",
+                "ALTER TABLE fb_connections ADD COLUMN IF NOT EXISTS connection_scheme VARCHAR(64)",
+                "ALTER TABLE fb_connections ADD COLUMN IF NOT EXISTS is_nosql BOOLEAN DEFAULT FALSE",
             ):
                 conn.execute(text(ddl))
         with _session_factory() as session:

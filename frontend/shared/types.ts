@@ -88,6 +88,10 @@ export interface ConnectionConfig {
   serviceName?: string;
   user: string;
   hasPassword?: boolean;
+  hasConnectionString?: boolean;
+  maskedConnectionString?: string;
+  connectionUriScheme?: string;
+  isNoSql?: boolean;
   connected: boolean;
   readOnly: boolean;
   sslMode?: 'disable' | 'require' | 'verify-ca' | 'verify-full';
@@ -99,6 +103,19 @@ export interface ConnectionConfig {
   description?: string;
   defaultSchema: string;
   createdAt: string;
+}
+
+export interface ConnectionTestResponse {
+  ok: boolean;
+  latencyMs: number;
+  message: string;
+  engine?: string;
+  driverId?: string;
+  scheme?: string;
+  maskedUri?: string;
+  missingDriver?: boolean;
+  warnings?: string[];
+  mode?: string;
 }
 
 export type WarehouseSize = 'XS' | 'S' | 'M' | 'L' | 'XL';

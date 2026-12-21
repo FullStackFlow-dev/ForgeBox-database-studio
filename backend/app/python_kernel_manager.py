@@ -246,6 +246,10 @@ class PythonKernelManager:
         bucket = self._user_secrets.get(user_id) or {}
         return {k: v["value"] for k, v in bucket.items()}
 
+    def get_secret_values(self, user_id: str) -> dict[str, str]:
+        """Server-side internal use only (never return in HTTP responses or logs)."""
+        return self._secret_values(user_id)
+
     # --- Kernel lifecycle ---
 
     def _get_or_create(self, user_id: str, notebook_id: str) -> _ManagedPythonKernel:

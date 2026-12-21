@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-echo "[ForgeBox Enterprise] Installing dependencies..."
-npm ci
+echo "[ForgeBox Enterprise] Installing dependencies with Bun..."
+bun install --frozen-lockfile
 
 echo "[ForgeBox Enterprise] Running TypeScript verification..."
-npm run lint
+bun run lint
 
-echo "[ForgeBox Enterprise] Running automated unit tests..."
-npm run test
+echo "[ForgeBox Enterprise] Running automated tests..."
+bun run test
 
 echo "[ForgeBox Enterprise] Building production assets..."
-npm run build
+bun run build
 
 echo "[ForgeBox Enterprise] Bootstrap complete."

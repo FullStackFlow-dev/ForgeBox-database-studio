@@ -1001,6 +1001,73 @@ export function resolveConnectorForDriver(driverId?: string, nameHint?: string):
     if (lower.includes('vertica')) return getConnectorById('vertica')!;
     if (lower.includes('teradata')) return getConnectorById('teradata')!;
     if (lower.includes('spark')) return getConnectorById('spark')!;
+    if (lower.includes('clickhouse')) {
+      return {
+        ...getConnectorById('vertica')!,
+        id: 'clickhouse',
+        name: 'ClickHouse',
+        shortName: 'CH',
+        typeLabel: 'Columnar OLAP Database',
+        description: 'High-performance columnar analytics engine',
+        driverId: 'clickhouse:clickhouse_jdbc',
+      };
+    }
+    if (lower.includes('duckdb')) {
+      return {
+        ...getConnectorById('sqlite')!,
+        id: 'duckdb',
+        name: 'DuckDB',
+        shortName: 'Duck',
+        typeLabel: 'Embedded OLAP Database',
+        description: 'In-process analytical SQL database',
+        driverId: 'duckdb:duckdb_jdbc',
+      };
+    }
+    if (lower.includes('opensearch')) {
+      return {
+        ...getConnectorById('elasticsearch')!,
+        id: 'opensearch',
+        name: 'OpenSearch',
+        shortName: 'OS',
+        typeLabel: 'Search & Analytics Engine',
+        description: 'Open-source distributed search & analytics suite',
+        driverId: 'nosql:opensearch',
+      };
+    }
+    if (lower.includes('scylladb') || lower.includes('scylla')) {
+      return {
+        ...getConnectorById('cassandra')!,
+        id: 'scylladb',
+        name: 'ScyllaDB',
+        shortName: 'Scylla',
+        typeLabel: 'Wide-Column NoSQL Database',
+        description: 'Low-latency CQL-compatible NoSQL database',
+        driverId: 'nosql:scylladb',
+      };
+    }
+    if (lower.includes('valkey')) {
+      return {
+        ...getConnectorById('redis')!,
+        id: 'valkey',
+        name: 'Valkey',
+        shortName: 'Valkey',
+        typeLabel: 'In-Memory Key-Value Store',
+        description: 'Redis-compatible high-throughput key-value store',
+        driverId: 'nosql:valkey',
+      };
+    }
+    if (lower.includes('cosmosdb') || lower.includes('cosmos')) {
+      return {
+        ...getConnectorById('azure_sql')!,
+        id: 'cosmosdb',
+        name: 'Azure Cosmos DB',
+        shortName: 'Cosmos',
+        typeLabel: 'Distributed NoSQL Database',
+        description: 'Microsoft globally distributed multi-model NoSQL database',
+        category: 'NoSQL',
+        driverId: 'nosql:cosmosdb',
+      };
+    }
     if (lower.includes('csv')) return getConnectorById('csv')!;
     if (lower.includes('excel')) return getConnectorById('excel')!;
     if (lower.includes('json')) return getConnectorById('json')!;

@@ -1,19 +1,19 @@
 # ==============================================================================
-# ForgeBox Enterprise Production Nginx + Built React/Vite Frontend
-# Stage 1 builds static frontend assets; Stage 2 serves them via Nginx with TLS
+# ForgeBox Enterprise Production Nginx + Built React/Vite Frontend (Bun)
+# Stage 1 builds static frontend assets with Bun; Stage 2 serves via Nginx
 # ==============================================================================
 
-FROM node:22-alpine AS frontend-builder
+FROM oven/bun:1-alpine AS frontend-builder
 
 WORKDIR /build
 
-COPY package.json bun.lock* ./
-RUN npm ci --no-audit --no-fund
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
 
 COPY tsconfig.json vite.config.ts index.html ./
 COPY frontend ./frontend
 
-RUN npm run build
+RUN bun run build
 
 # ------------------------------------------------------------------------------
 # Nginx Edge Gateway (Static Frontend + Reverse Proxy to /api)

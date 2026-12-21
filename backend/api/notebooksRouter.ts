@@ -23,6 +23,7 @@ import {
   summarizeNotebook,
 } from '../services/notebooksEngine.ts';
 import { pythonKernelManager } from '../services/pythonKernelManager.ts';
+import { isBlockedHost, parseConnectionUri, redactUri } from '../../frontend/shared/connectionUriParser.ts';
 import type {
   NotebookCellData,
   NotebookCellLanguage,
@@ -600,7 +601,58 @@ export function createNotebooksRouter(deps: NotebooksRouterDeps): express.Router
     const user = deps.getSessionUser(req);
     const policy = deps.getEffectivePolicy(user);
 
-    const parsed = detectCellExecutionKind(sourceText, declaredLanguage);
+    // Optional ad-hoc URI from body or %%sql <uri> header (stripped before SQL execution, always masked in audit)
+    let inlineUri = String(body.connectionUri ?? body.connection_uri ?? '').trim();
+    let effectiveSource = sourceText;
+    const magicUriMatch = sourceText.match(/^\s*%{1,2}sql\s+(\S+)(?:\r?\n|$)/i);
+    if (magicUriMatch && (magicUriMatch[1].includes('://') || /^jdbc:/i.test(magicUriMatch[1]))) {
+      inlineUri = magicUriMatch[1];
+      effectiveSource = sourceText.slice(magicUriMatch[0].length);
+    }
+
+    let validatedUriInfo: { maskedUri: string; driverId: string; engineLabel: string } | null = null;
+    if (inlineUri) {
+      const parsedUri = parseConnectionUri(inlineUri);
+      if (!parsedUri.ok || (parsedUri.host && isBlockedHost(parsedUri.host))) {
+        const errMsg = !parsedUri.ok
+          ? parsedUri.error || 'Invalid connection URI'
+          : `Host "${parsedUri.host}" is blocked for security reasons.`;
+        const durationMs = Math.max(1, Math.round(performance.now() - started));
+        const errOutputs: NotebookCellData['outputs'] = [
+          {
+            output_type: 'error',
+            ename: 'ConnectionUriError',
+            evalue: errMsg,
+            traceback: [`ConnectionUriError: ${errMsg}`],
+            engine: 'uri-guard',
+          },
+        ];
+        cell.execution_count = nextExecCount;
+        cell.outputs = errOutputs;
+        cell.metadata.lastDurationMs = durationMs;
+        cell.metadata.lastExecutedAt = new Date().toISOString();
+        nb.updatedAt = cell.metadata.lastExecutedAt;
+        res.json({
+          notebookId: nb.id,
+          cellId: cell.id,
+          execution_count: nextExecCount,
+          status: 'error',
+          durationMs,
+          kernelMode: mode,
+          outputs: errOutputs,
+          maskedColumns: [],
+          cell,
+        });
+        return;
+      }
+      validatedUriInfo = {
+        maskedUri: parsedUri.maskedUri || '',
+        driverId: parsedUri.driverId || '',
+        engineLabel: parsedUri.engineLabel || '',
+      };
+    }
+
+    const parsed = detectCellExecutionKind(effectiveSource, declaredLanguage);
 
     if (!parsed.code.trim()) {
       cell.execution_count = nextExecCount;
@@ -646,7 +698,9 @@ export function createNotebooksRouter(deps: NotebooksRouterDeps): express.Router
       let maskedColumns: string[] = [];
 
       if (parsed.kind === 'sql') {
-        const conn = store.connections.get(effectiveConnectionId);
+        const conn =
+          store.connections.get(effectiveConnectionId) ||
+          (validatedUriInfo ? Array.from(store.connections.values())[0] : undefined);
         if (!conn) {
           status = 'error';
           outputs = [
@@ -790,7 +844,9 @@ export function createNotebooksRouter(deps: NotebooksRouterDeps): express.Router
         role: user.teams[0],
         category: 'NOTEBOOK',
         action: `Executed ${parsed.kind.toUpperCase()} cell [${nextExecCount}] in "${nb.title}"`,
-        target: effectiveConnectionId || mode,
+        target: validatedUriInfo
+          ? `URI ${redactUri(validatedUriInfo.maskedUri)}`
+          : effectiveConnectionId || mode,
         maskedColumns: maskedColumns.length > 0 ? maskedColumns : undefined,
         status: status === 'error' ? 'ERROR' : 'SUCCESS',
         durationMs,

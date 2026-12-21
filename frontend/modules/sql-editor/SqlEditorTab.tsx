@@ -7,9 +7,12 @@ import {
   Cpu,
   Database,
   Eraser,
+  Eye,
+  EyeOff,
   GitCompare,
   GripHorizontal,
   History,
+  Link2,
   Lock,
   Map,
   MessageSquareText,
@@ -21,6 +24,7 @@ import {
   Square,
   Star,
   Wand2,
+  X,
   Zap,
 } from 'lucide-react';
 import type {
@@ -37,6 +41,7 @@ import { api, type NavigatorSchema } from '../../services/api/client';
 import { DataGridViewer } from '../explorer/DataGridViewer';
 import { SqlCodeEditor, type MonacoEditorHandle } from './SqlCodeEditor';
 import { ConnectorLogo } from '../connections/ConnectorLogo';
+import { parseConnectionUri } from '../../shared/connectionUriParser';
 import { useI18n } from '../../shared/i18n';
 import {
   dispatchSqlEditorExecution,
@@ -154,6 +159,9 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
   const [connectionId, setConnectionId] = useState(
     initialConnectionId || connections[0]?.id || '',
   );
+  const [showQuickUri, setShowQuickUri] = useState(false);
+  const [quickUri, setQuickUri] = useState('');
+  const [revealQuickUri, setRevealQuickUri] = useState(false);
   const [warehouses, setWarehouses] = useState<ComputeWarehouse[]>([]);
   const [warehouseId, setWarehouseId] = useState<string>('wh-analytics-xs');
   const [executing, setExecuting] = useState(false);
@@ -266,10 +274,12 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
     setLastStatus('running');
     try {
       const limit = activeWarehouse?.maxRows ?? 500;
+      const trimmedQuickUri = quickUri.trim();
       const dispatched = await dispatchSqlEditorExecution({
         source: targetSql,
         selectedLanguage: langToUse,
         connectionId: cid,
+        connectionUri: trimmedQuickUri || undefined,
         limit,
         warehouseId,
         executionId,
@@ -609,6 +619,73 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
                 </option>
               ))}
             </select>
+
+            <button
+              type="button"
+              onClick={() => setShowQuickUri((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-xs font-medium cursor-pointer whitespace-nowrap ${
+                quickUri.trim() || showQuickUri
+                  ? 'border-sky-500 bg-sky-500/15 text-sky-600 dark:text-sky-400'
+                  : darkMode
+                    ? 'border-slate-700 hover:bg-slate-800 text-slate-300'
+                    : 'border-slate-300 bg-white hover:bg-slate-100 text-slate-600'
+              }`}
+              title={t('conn.uri_quick_placeholder')}
+            >
+              <Link2 className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">{t('conn.uri_quick')}</span>
+            </button>
+
+            {showQuickUri && (
+              <div className="flex items-center gap-1">
+                <input
+                  type={revealQuickUri ? 'text' : 'password'}
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={quickUri}
+                  onChange={(e) => setQuickUri(e.target.value)}
+                  placeholder={t('conn.uri_quick_placeholder')}
+                  className={`w-56 px-2 py-1 rounded border text-[11px] font-mono outline-none ${
+                    darkMode
+                      ? 'bg-slate-950 border-slate-700 text-slate-100 focus:border-sky-500'
+                      : 'bg-white border-slate-300 text-slate-900 focus:border-sky-600'
+                  }`}
+                />
+                <button
+                  type="button"
+                  onClick={() => setRevealQuickUri((v) => !v)}
+                  className="p-1 rounded hover:bg-slate-500/10 text-slate-500 cursor-pointer"
+                  title={revealQuickUri ? t('conn.uri_hide') : t('conn.uri_show')}
+                >
+                  {revealQuickUri ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                </button>
+                {quickUri && (
+                  <button
+                    type="button"
+                    onClick={() => setQuickUri('')}
+                    className="p-1 rounded hover:bg-rose-500/10 text-slate-400 hover:text-rose-500 cursor-pointer"
+                    title={t('conn.uri_clear')}
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+                {quickUri.trim() && (() => {
+                  const p = parseConnectionUri(quickUri.trim());
+                  return p.ok ? (
+                    <span className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
+                      {p.engineLabel}
+                    </span>
+                  ) : (
+                    <span
+                      className="text-[10px] font-medium text-rose-500 whitespace-nowrap max-w-36 truncate"
+                      title={p.error}
+                    >
+                      URI invalide
+                    </span>
+                  );
+                })()}
+              </div>
+            )}
           </div>
 
           {/* Snowflake-style Compute Warehouse Selector */}

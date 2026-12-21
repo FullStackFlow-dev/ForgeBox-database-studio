@@ -4,6 +4,7 @@ import type {
   ColumnDefinition,
   ComputeWarehouse,
   ConnectionConfig,
+  ConnectionTestResponse,
   DataCatalogEntry,
   DataQualityReport,
   DataQualityRule,
@@ -144,9 +145,37 @@ export const api = {
   getConnections: () =>
     apiFetch<{ connections: ConnectionConfig[]; drivers: DriverInfo[] }>('/api/connections'),
 
+  parseConnectionUri: (connectionString: string) =>
+    apiFetch<{
+      ok: boolean;
+      driverId: string;
+      connectorId: string;
+      engineLabel: string;
+      scheme: string;
+      isNoSql: boolean;
+      host: string;
+      port: string;
+      databaseName: string;
+      serviceName?: string;
+      instanceName?: string;
+      user: string;
+      hasPassword: boolean;
+      sslMode: 'disable' | 'require' | 'verify-ca' | 'verify-full';
+      tlsEnabled: boolean;
+      options: Record<string, string>;
+      maskedUri: string;
+      warnings: string[];
+      error?: string;
+    }>('/api/connections/parse-uri', {
+      method: 'POST',
+      body: JSON.stringify({ connectionString }),
+    }),
+
   createConnection: (payload: {
     name: string;
     driverId: string;
+    connectionString?: string;
+    connection_string?: string;
     mode?: 'in-memory' | 'oracle-thin';
     host: string;
     port: string;
@@ -170,7 +199,20 @@ export const api = {
 
   updateConnection: (
     id: string,
-    patch: Partial<Pick<ConnectionConfig, 'favorite' | 'groupName' | 'profile' | 'sslMode' | 'tlsEnabled'>>,
+    patch: Partial<
+      Pick<ConnectionConfig, 'favorite' | 'groupName' | 'profile' | 'sslMode' | 'tlsEnabled'>
+    > & {
+      connectionString?: string;
+      connection_string?: string;
+      password?: string;
+      name?: string;
+      host?: string;
+      port?: string;
+      databaseName?: string;
+      serviceName?: string;
+      instanceName?: string;
+      user?: string;
+    },
   ) =>
     apiFetch<{ connection: ConnectionConfig }>(`/api/connections/${encodeURIComponent(id)}`, {
       method: 'PATCH',
@@ -178,22 +220,24 @@ export const api = {
     }),
 
   testConnection: (payload: {
-    driverId: string;
+    connectionId?: string;
+    connectionString?: string;
+    connection_string?: string;
+    driverId?: string;
     mode?: 'in-memory' | 'oracle-thin';
-    host: string;
-    port: string;
-    databaseName: string;
+    host?: string;
+    port?: string;
+    databaseName?: string;
     serviceName?: string;
     user?: string;
     password?: string;
+    sslMode?: 'disable' | 'require' | 'verify-ca' | 'verify-full';
+    tlsEnabled?: boolean;
   }) =>
-    apiFetch<{ ok: boolean; latencyMs: number; serverVersion: string; message: string }>(
-      '/api/connections/test',
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      },
-    ),
+    apiFetch<ConnectionTestResponse>('/api/connections/test', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   toggleConnection: (id: string) =>
     apiFetch<{ connection: ConnectionConfig }>(`/api/connections/${encodeURIComponent(id)}/toggle`, {
@@ -230,7 +274,7 @@ export const api = {
     connectionId: string,
     sql: string,
     limit = 500,
-    options?: { warehouseId?: string; executionId?: string; signal?: AbortSignal },
+    options?: { warehouseId?: string; executionId?: string; connectionUri?: string; signal?: AbortSignal },
   ) =>
     apiFetch<SQLExecuteInfo>('/api/sql/execute', {
       method: 'POST',
@@ -241,6 +285,7 @@ export const api = {
         limit,
         warehouseId: options?.warehouseId,
         executionId: options?.executionId,
+        ...(options?.connectionUri ? { connectionUri: options.connectionUri } : {}),
       }),
     }),
 
@@ -620,6 +665,7 @@ export const api = {
       language: NotebookCellLanguage;
       cell_type?: NotebookCellType;
       connectionId?: string;
+      connectionUri?: string;
       warehouseId?: string;
       limit?: number;
     },

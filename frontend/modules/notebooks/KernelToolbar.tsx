@@ -1,8 +1,11 @@
-import React, { useRef } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Cpu,
   Download,
+  Eye,
+  EyeOff,
   KeyRound,
+  Link2,
   Package,
   PlayCircle,
   PlugZap,
@@ -12,7 +15,9 @@ import {
   Sparkles,
   Square,
   Upload,
+  X,
 } from 'lucide-react';
+import { parseConnectionUri } from '../../shared/connectionUriParser';
 import type {
   ComputeWarehouse,
   ConnectionConfig,
@@ -28,6 +33,8 @@ interface KernelToolbarProps {
   connectionId: string;
   onConnectionChange: (id: string) => void;
   connections: ConnectionConfig[];
+  quickUri?: string;
+  onQuickUriChange?: (uri: string) => void;
   warehouseId: string;
   onWarehouseChange: (id: string) => void;
   warehouses: ComputeWarehouse[];
@@ -62,6 +69,8 @@ export const KernelToolbar: React.FC<KernelToolbarProps> = ({
   connectionId,
   onConnectionChange,
   connections,
+  quickUri = '',
+  onQuickUriChange,
   warehouseId,
   onWarehouseChange,
   warehouses,
@@ -91,6 +100,8 @@ export const KernelToolbar: React.FC<KernelToolbarProps> = ({
 }) => {
   const { lang, t } = useI18n();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [showQuickUri, setShowQuickUri] = useState(false);
+  const [revealQuickUri, setRevealQuickUri] = useState(false);
   const borderCls = darkMode ? 'border-slate-800' : 'border-slate-200';
   const surfaceCls = darkMode ? 'bg-slate-900' : 'bg-white';
   const inputCls = darkMode
@@ -165,6 +176,66 @@ export const KernelToolbar: React.FC<KernelToolbarProps> = ({
               </option>
             ))}
           </select>
+          {onQuickUriChange && (
+            <>
+              <button
+                type="button"
+                onClick={() => setShowQuickUri((v) => !v)}
+                title={t('conn.uri_quick_placeholder')}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border cursor-pointer whitespace-nowrap ${
+                  quickUri.trim() || showQuickUri
+                    ? 'border-sky-500 bg-sky-500/15 text-sky-600 dark:text-sky-400'
+                    : borderCls
+                }`}
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                <span className="hidden lg:inline">{t('conn.uri_quick')}</span>
+              </button>
+              {showQuickUri && (
+                <div className="flex items-center gap-1">
+                  <input
+                    type={revealQuickUri ? 'text' : 'password'}
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={quickUri}
+                    onChange={(e) => onQuickUriChange(e.target.value)}
+                    placeholder={t('conn.uri_quick_placeholder')}
+                    className={`w-48 px-2 py-1 rounded-md border text-[11px] font-mono outline-none focus:border-sky-500 ${inputCls}`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setRevealQuickUri((v) => !v)}
+                    className="p-1 rounded hover:bg-slate-500/10 text-slate-500 cursor-pointer"
+                    title={revealQuickUri ? t('conn.uri_hide') : t('conn.uri_show')}
+                  >
+                    {revealQuickUri ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                  </button>
+                  {quickUri && (
+                    <button
+                      type="button"
+                      onClick={() => onQuickUriChange('')}
+                      className="p-1 rounded hover:bg-rose-500/10 text-slate-400 hover:text-rose-500 cursor-pointer"
+                      title={t('conn.uri_clear')}
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                  {quickUri.trim() && (() => {
+                    const p = parseConnectionUri(quickUri.trim());
+                    return p.ok ? (
+                      <span className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
+                        {p.engineLabel}
+                      </span>
+                    ) : (
+                      <span className="text-[10px] text-rose-500 whitespace-nowrap" title={p.error}>
+                        URI invalide
+                      </span>
+                    );
+                  })()}
+                </div>
+              )}
+            </>
+          )}
           {warehouses.length > 0 && (
             <select
               value={warehouseId}

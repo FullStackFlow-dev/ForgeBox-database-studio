@@ -510,6 +510,7 @@ export interface DispatchSqlEditorParams {
   source: string;
   selectedLanguage: EditorLanguage;
   connectionId: string;
+  connectionUri?: string;
   limit?: number;
   warehouseId?: string;
   executionId?: string;
@@ -689,6 +690,7 @@ export async function dispatchSqlEditorExecution(
   const sqlInfo = await api.executeSql(params.connectionId, sqlToRun, params.limit ?? 500, {
     warehouseId: params.warehouseId,
     executionId: params.executionId,
+    connectionUri: params.connectionUri,
     signal: params.signal,
   });
 

@@ -35,6 +35,13 @@ from app.models import (
 )
 from app.seed import DEFAULT_WORKSPACE_USER, DRIVERS, TEAMS
 from app.notebooks import router as notebooks_router
+from app.connection_uri import (
+    is_blocked_host,
+    parse_connection_uri,
+    redact_uri,
+    test_parsed_connection,
+)
+from app.secret_vault import decrypt_secret, encrypt_secret
 
 raw_origins = os.getenv(
     "CORS_ORIGINS",
@@ -63,6 +70,7 @@ PROCESS_STARTED_AT = time.time()
 
 
 def _serialize_connection(row: ConnectionRecord) -> dict[str, Any]:
+    masked_uri = redact_uri(row.masked_connection_string) if row.masked_connection_string else None
     return {
         "id": row.id,
         "name": row.name,
@@ -74,7 +82,11 @@ def _serialize_connection(row: ConnectionRecord) -> dict[str, Any]:
         "databaseName": row.database_name,
         "serviceName": row.service_name,
         "user": row.username,
-        "hasPassword": False,
+        "hasPassword": bool(row.has_password or row.encrypted_password),
+        "hasConnectionString": bool(row.encrypted_connection_string or masked_uri),
+        "maskedConnectionString": masked_uri,
+        "connectionUriScheme": row.connection_scheme,
+        "isNoSql": bool(row.is_nosql),
         "connected": row.connected,
         "readOnly": row.read_only,
         "sslMode": row.ssl_mode,
@@ -529,15 +541,47 @@ def list_connections(db: Session | None = Depends(get_db)) -> dict[str, Any]:
     return {"connections": [_serialize_connection(r) for r in rows], "drivers": DRIVERS}
 
 
+@app.post("/api/connections/parse-uri")
+async def parse_connection_uri_endpoint(request: Request) -> dict[str, Any]:
+    body = await request.json()
+    raw_uri = str(body.get("connectionString") or body.get("connection_string") or "").strip()
+    if not raw_uri:
+        return JSONResponse(status_code=400, content={"ok": False, "error": "connectionString is required"})
+    parsed = parse_connection_uri(raw_uri, include_secret=False)
+    if not parsed.get("ok"):
+        return JSONResponse(status_code=400, content={"ok": False, "error": parsed.get("error", "Invalid URI")})
+    return parsed
+
+
 @app.post("/api/connections", status_code=201)
 async def create_connection(request: Request, db: Session | None = Depends(get_db)) -> dict[str, Any]:
     session = _require_db(db)
     body = await request.json()
-    name = str(body.get("name", "")).strip()
-    driver_id = str(body.get("driverId", "")).strip()
+    raw_uri = str(body.get("connectionString") or body.get("connection_string") or "").strip()
+    parsed: dict[str, Any] | None = None
+    if raw_uri:
+        parsed = parse_connection_uri(raw_uri, include_secret=True)
+        if not parsed.get("ok"):
+            raise HTTPException(status_code=400, detail=parsed.get("error") or "Invalid connection string")
+        if parsed.get("host") and is_blocked_host(str(parsed["host"])):
+            raise HTTPException(status_code=400, detail=f"Host '{parsed['host']}' is blocked for security reasons.")
+
+    driver_id = str(body.get("driverId") or (parsed.get("driverId") if parsed else "") or "").strip()
     driver = next((d for d in DRIVERS if d["id"] == driver_id), None)
+    name = str(
+        body.get("name")
+        or (f"{parsed['engineLabel']} ({parsed.get('databaseName') or parsed.get('host') or 'URI'})" if parsed else "")
+    ).strip()
     if not name or driver is None:
-        raise HTTPException(status_code=400, detail="Connection name and valid driverId are required")
+        raise HTTPException(status_code=400, detail="Connection name and valid driverId (or valid connectionString) are required")
+
+    host = str(body.get("host") or (parsed.get("host") if parsed else "") or "db.internal").strip()
+    if host and is_blocked_host(host):
+        raise HTTPException(status_code=400, detail=f"Host '{host}' is blocked for security reasons.")
+
+    raw_password = str(body.get("password") or "")
+    if not raw_password and parsed:
+        raw_password = str(parsed.get("_password") or "")
 
     conn_id = f"fb-conn-{uuid.uuid4().hex[:10]}"
     record = ConnectionRecord(
@@ -545,14 +589,20 @@ async def create_connection(request: Request, db: Session | None = Depends(get_d
         name=name,
         driver_id=driver_id,
         mode=str(body.get("mode") or "in-memory"),
-        host=str(body.get("host") or "db.internal"),
-        port=str(body.get("port") or driver.get("defaultPort") or "5432"),
-        instance_name=body.get("instanceName"),
-        database_name=str(body.get("databaseName") or driver.get("defaultDatabase") or "postgres"),
-        service_name=body.get("serviceName"),
-        username=str(body.get("user") or driver.get("defaultUser") or "postgres"),
-        ssl_mode=str(body.get("sslMode") or "require"),
-        tls_enabled=bool(body.get("tlsEnabled", True)),
+        host=host,
+        port=str(body.get("port") or (parsed.get("port") if parsed else "") or driver.get("defaultPort") or ""),
+        instance_name=body.get("instanceName") or (parsed.get("instanceName") if parsed else None),
+        database_name=str(body.get("databaseName") or (parsed.get("databaseName") if parsed else "") or driver.get("defaultDatabase") or "postgres"),
+        service_name=body.get("serviceName") or (parsed.get("serviceName") if parsed else None),
+        username=str(body.get("user") or (parsed.get("user") if parsed else "") or driver.get("defaultUser") or "postgres"),
+        has_password=bool(raw_password or (parsed and parsed.get("hasPassword"))),
+        encrypted_password=encrypt_secret(raw_password) if raw_password else None,
+        encrypted_connection_string=encrypt_secret(raw_uri) if raw_uri else None,
+        masked_connection_string=parsed.get("maskedUri") if parsed else None,
+        connection_scheme=parsed.get("scheme") if parsed else None,
+        is_nosql=bool(parsed.get("isNoSql")) if parsed else (driver.get("category") == "NoSQL"),
+        ssl_mode=str(body.get("sslMode") or (parsed.get("sslMode") if parsed else "require")),
+        tls_enabled=bool(body.get("tlsEnabled", parsed.get("tlsEnabled", True) if parsed else True)),
         profile=str(body.get("profile") or "Development"),
         favorite=bool(body.get("favorite", False)),
         group_name=body.get("groupName") or body.get("folder") or str(driver.get("category")),
@@ -564,7 +614,12 @@ async def create_connection(request: Request, db: Session | None = Depends(get_d
     session.add(record)
     session.commit()
     session.refresh(record)
-    _record_audit(session, "CONNECTION", f"Created {driver['name']} connection", record.name)
+    audit_action = (
+        f"Created {driver['name']} connection via URI ({parsed['scheme']}://)"
+        if parsed
+        else f"Created {driver['name']} connection"
+    )
+    _record_audit(session, "CONNECTION", audit_action, record.name)
     return {"connection": _serialize_connection(record)}
 
 
@@ -577,7 +632,44 @@ async def patch_connection(
     if record is None:
         raise HTTPException(status_code=404, detail="Connection not found")
     patch = await request.json()
+    raw_uri = str(patch.get("connectionString") or patch.get("connection_string") or "").strip()
+    if raw_uri:
+        parsed = parse_connection_uri(raw_uri, include_secret=True)
+        if not parsed.get("ok"):
+            raise HTTPException(status_code=400, detail=parsed.get("error") or "Invalid connection string")
+        if parsed.get("host") and is_blocked_host(str(parsed["host"])):
+            raise HTTPException(status_code=400, detail=f"Host '{parsed['host']}' is blocked for security reasons.")
+        record.driver_id = str(parsed.get("driverId") or record.driver_id)
+        record.host = str(parsed.get("host") or record.host)
+        record.port = str(parsed.get("port") or record.port)
+        record.database_name = str(parsed.get("databaseName") or record.database_name)
+        record.service_name = parsed.get("serviceName") or record.service_name
+        record.instance_name = parsed.get("instanceName") or record.instance_name
+        if parsed.get("user"):
+            record.username = str(parsed["user"])
+        record.ssl_mode = str(parsed.get("sslMode") or record.ssl_mode)
+        record.tls_enabled = bool(parsed.get("tlsEnabled", record.tls_enabled))
+        record.encrypted_connection_string = encrypt_secret(raw_uri)
+        record.masked_connection_string = str(parsed.get("maskedUri") or "")
+        record.connection_scheme = str(parsed.get("scheme") or "")
+        record.is_nosql = bool(parsed.get("isNoSql", False))
+        if parsed.get("_password"):
+            record.encrypted_password = encrypt_secret(str(parsed["_password"]))
+            record.has_password = True
+    if isinstance(patch.get("password"), str) and patch["password"]:
+        record.encrypted_password = encrypt_secret(patch["password"])
+        record.has_password = True
+    if isinstance(patch.get("host"), str) and patch["host"].strip():
+        if is_blocked_host(patch["host"].strip()):
+            raise HTTPException(status_code=400, detail=f"Host '{patch['host']}' is blocked for security reasons.")
+        record.host = patch["host"].strip()
     for field, attr in (
+        ("name", "name"),
+        ("port", "port"),
+        ("databaseName", "database_name"),
+        ("serviceName", "service_name"),
+        ("instanceName", "instance_name"),
+        ("user", "username"),
         ("favorite", "favorite"),
         ("groupName", "group_name"),
         ("profile", "profile"),
@@ -592,12 +684,39 @@ async def patch_connection(
 
 
 @app.post("/api/connections/test")
-async def test_connection(request: Request) -> dict[str, Any]:
+async def test_connection(request: Request, db: Session | None = Depends(get_db)) -> dict[str, Any]:
     body = await request.json()
-    driver_id = str(body.get("driverId", ""))
+    raw_uri = str(body.get("connectionString") or body.get("connection_string") or "").strip()
+    driver_id = str(body.get("driverId") or "")
+    host = str(body.get("host") or "")
+
+    if body.get("connectionId") and db is not None:
+        saved = db.get(ConnectionRecord, str(body["connectionId"]))
+        if saved is None:
+            return JSONResponse(status_code=404, content={"ok": False, "latencyMs": 0, "message": "Connection not found"})
+        if not raw_uri and saved.encrypted_connection_string:
+            raw_uri = decrypt_secret(saved.encrypted_connection_string)
+        driver_id = driver_id or saved.driver_id
+        host = host or saved.host
+
+    if raw_uri:
+        parsed = parse_connection_uri(raw_uri, include_secret=True)
+        if not parsed.get("ok"):
+            return JSONResponse(
+                status_code=400,
+                content={"ok": False, "latencyMs": 0, "message": parsed.get("error") or "Invalid connection string"},
+            )
+        return test_parsed_connection(parsed, raw_uri=raw_uri)
+
+    if host and is_blocked_host(host):
+        return JSONResponse(
+            status_code=400,
+            content={"ok": False, "latencyMs": 0, "message": f"Host '{host}' is blocked for security reasons."},
+        )
+
     driver = next((d for d in DRIVERS if d["id"] == driver_id), None)
     if driver is None:
-        return JSONResponse(status_code=400, content={"ok": False, "message": "Unknown database driver"})
+        return JSONResponse(status_code=400, content={"ok": False, "latencyMs": 0, "message": "Unknown database driver"})
 
     if "postgres" in driver_id and get_engine() is not None:
         pg = check_postgres_health()
@@ -605,14 +724,16 @@ async def test_connection(request: Request) -> dict[str, Any]:
         return {
             "ok": ok,
             "latencyMs": 11,
-            "serverVersion": f"{driver['name']} (PostgreSQL Serverless Pool)",
+            "engine": driver["name"],
+            "driverId": driver_id,
             "message": "PostgreSQL connection verified via DATABASE_URL" if ok else pg["postgres"],
         }
 
     return {
         "ok": True,
         "latencyMs": 14,
-        "serverVersion": f"{driver['name']} ({driver['driverClassName']})",
+        "engine": driver["name"],
+        "driverId": driver_id,
         "message": f"Validated connectivity profile for {body.get('databaseName') or driver.get('defaultDatabase')}",
     }
 
@@ -801,14 +922,24 @@ async def execute_sql(request: Request, db: Session | None = Depends(get_db)) ->
     session = _require_db(db)
     body = await request.json()
     connection_id = str(body.get("connectionId", ""))
+    raw_adhoc_uri = str(body.get("connectionUri") or body.get("connection_uri") or "").strip()
     sql_text = str(body.get("sql", "")).strip()
     warehouse_id = str(body.get("warehouseId") or "wh-s-analytics")
     execution_id = str(body.get("executionId") or f"exec-{uuid.uuid4().hex[:8]}")
 
+    if raw_adhoc_uri:
+        parsed_uri = parse_connection_uri(raw_adhoc_uri, include_secret=False)
+        if not parsed_uri.get("ok"):
+            raise HTTPException(status_code=400, detail=parsed_uri.get("error") or "Invalid ad-hoc connection URI")
+        if parsed_uri.get("host") and is_blocked_host(str(parsed_uri["host"])):
+            raise HTTPException(status_code=400, detail=f"Host '{parsed_uri['host']}' is blocked for security reasons.")
+
     user = _get_session_user(request, session)
     policy = _get_effective_policy(user, session)
 
-    conn = session.get(ConnectionRecord, connection_id)
+    conn = session.get(ConnectionRecord, connection_id) if connection_id else None
+    if conn is None and raw_adhoc_uri:
+        conn = session.scalar(select(ConnectionRecord).limit(1))
     if conn is None:
         raise HTTPException(status_code=404, detail="Connection not found")
     if not sql_text:

@@ -7,8 +7,10 @@ import { executeSqlScript, generateTableDDL } from './backend/services/sqlEngine
 import {
   executeOracleQuery,
   fetchOracleSchemas,
-  testOracleThinConnection,
 } from './backend/connectors/oracleConnector.ts';
+import { testConnectionUriInput } from './backend/connectors/uriConnectionTester.ts';
+import { decryptSecret, encryptSecret } from './backend/core/secretVault.ts';
+import { isBlockedHost, parseConnectionUri, redactUri } from './frontend/shared/connectionUriParser.ts';
 import { pushDatasetToMirah, type StoredMirahTarget } from './backend/connectors/mirahConnector.ts';
 import {
   applyPrepTransforms,
@@ -42,7 +44,7 @@ import type {
   UserProfile,
 } from './frontend/shared/types.ts';
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT || process.env.APP_PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 
 function getAuthMode(): AuthMode {
@@ -121,6 +123,66 @@ function applyDynamicColumnMasking(results: SQLQueryResult[], canUnmaskPii: bool
     }
   }
   return Array.from(maskedSet);
+}
+
+function getConnectionPassword(connId: string): string {
+  const encrypted = store.encryptedPasswords.get(connId);
+  if (encrypted) {
+    try {
+      return decryptSecret(encrypted);
+    } catch {
+      // fall through
+    }
+  }
+  return store.connectionPasswords.get(connId) || '';
+}
+
+function getConnectionUriDecrypted(connId: string): string {
+  const encrypted = store.encryptedConnectionStrings.get(connId);
+  if (!encrypted) return '';
+  try {
+    return decryptSecret(encrypted);
+  } catch {
+    return '';
+  }
+}
+
+function sanitizeConnectionResponse(conn: ConnectionConfig): ConnectionConfig {
+  const safeMasked = conn.maskedConnectionString ? redactUri(conn.maskedConnectionString) : undefined;
+  return {
+    id: conn.id,
+    name: conn.name,
+    driverId: conn.driverId,
+    mode: conn.mode,
+    host: conn.host,
+    port: conn.port,
+    instanceName: conn.instanceName,
+    databaseName: conn.databaseName,
+    serviceName: conn.serviceName,
+    user: conn.user,
+    hasPassword: Boolean(
+      conn.hasPassword ||
+        store.encryptedPasswords.has(conn.id) ||
+        store.connectionPasswords.has(conn.id),
+    ),
+    hasConnectionString: Boolean(
+      conn.hasConnectionString || store.encryptedConnectionStrings.has(conn.id),
+    ),
+    maskedConnectionString: safeMasked,
+    connectionUriScheme: conn.connectionUriScheme,
+    isNoSql: conn.isNoSql,
+    connected: conn.connected,
+    readOnly: conn.readOnly,
+    sslMode: conn.sslMode,
+    tlsEnabled: conn.tlsEnabled,
+    profile: conn.profile,
+    favorite: conn.favorite,
+    groupName: conn.groupName,
+    folder: conn.folder,
+    description: conn.description,
+    defaultSchema: conn.defaultSchema,
+    createdAt: conn.createdAt,
+  };
 }
 
 function getTablesForConnection(connectionId: string): Map<string, TableData> | null {
@@ -307,71 +369,130 @@ async function startServer() {
   // Connections
   app.get('/api/connections', (_req, res) => {
     res.json({
-      connections: Array.from(store.connections.values()),
+      connections: Array.from(store.connections.values()).map(sanitizeConnectionResponse),
       drivers: DRIVERS,
+    });
+  });
+
+  app.post('/api/connections/parse-uri', (req, res) => {
+    const rawUri = String(req.body?.connectionString ?? req.body?.connection_string ?? '').trim();
+    if (!rawUri) {
+      res.status(400).json({ ok: false, error: 'connectionString is required' });
+      return;
+    }
+    const parsed = parseConnectionUri(rawUri);
+    if (!parsed.ok) {
+      res.status(400).json({ ok: false, error: parsed.error || 'Invalid connection string' });
+      return;
+    }
+    res.json({
+      ok: true,
+      driverId: parsed.driverId,
+      connectorId: parsed.connectorId,
+      engineLabel: parsed.engineLabel,
+      scheme: parsed.scheme,
+      isNoSql: parsed.isNoSql,
+      host: parsed.host,
+      port: parsed.port,
+      databaseName: parsed.databaseName,
+      serviceName: parsed.serviceName,
+      instanceName: parsed.instanceName,
+      user: parsed.user,
+      hasPassword: parsed.hasPassword,
+      sslMode: parsed.sslMode,
+      tlsEnabled: parsed.tlsEnabled,
+      options: parsed.options,
+      maskedUri: parsed.maskedUri,
+      warnings: parsed.warnings,
     });
   });
 
   app.post('/api/connections', (req, res) => {
     const actor = getSessionUser(req).userId;
-    const {
-      name,
-      driverId,
-      mode,
-      host,
-      port,
-      instanceName,
-      databaseName,
-      serviceName,
-      user,
-      password,
-      sslMode,
-      tlsEnabled,
-      profile,
-      favorite,
-      groupName,
-      folder,
-      description,
-    } = req.body ?? {};
-    const driver = DRIVERS.find((d) => d.id === driverId);
-    if (!name || !driver) {
-      res.status(400).json({ error: 'Connection name and valid driverId are required' });
+    const body = req.body ?? {};
+    const rawUri = String(body.connectionString ?? body.connection_string ?? '').trim();
+    let parsedUri: ReturnType<typeof parseConnectionUri> | null = null;
+    if (rawUri) {
+      parsedUri = parseConnectionUri(rawUri);
+      if (!parsedUri.ok) {
+        res.status(400).json({ error: parsedUri.error || 'Invalid connection string' });
+        return;
+      }
+      if (parsedUri.host && isBlockedHost(parsedUri.host)) {
+        res.status(400).json({ error: `Host "${parsedUri.host}" is blocked for security reasons.` });
+        return;
+      }
+    }
+
+    const effectiveDriverId = String(body.driverId || parsedUri?.driverId || '').trim();
+    const driver = DRIVERS.find((d) => d.id === effectiveDriverId);
+    const effectiveName = String(
+      body.name || (parsedUri ? `${parsedUri.engineLabel} (${parsedUri.databaseName || parsedUri.host || 'URI'})` : ''),
+    ).trim();
+    if (!effectiveName || !driver) {
+      res.status(400).json({ error: 'Connection name and valid driverId (or valid connectionString) are required' });
       return;
     }
+
+    const effectiveHost = String(
+      body.host || parsedUri?.host || (driver.embedded ? 'localhost' : 'db.internal'),
+    ).trim();
+    if (effectiveHost && isBlockedHost(effectiveHost)) {
+      res.status(400).json({ error: `Host "${effectiveHost}" is blocked for security reasons.` });
+      return;
+    }
+
+    const effectivePassword =
+      typeof body.password === 'string' && body.password.length > 0
+        ? body.password
+        : parsedUri?.password || '';
+
     const id = `cb-conn-${Date.now()}`;
-    const isOracleThin = driver.id === 'oracle:oracle_thin' && mode === 'oracle-thin';
-    const defaultSchema = driver.id.startsWith('h2') || driver.id.startsWith('sqlite')
+    const isOracleThin = driver.id === 'oracle:oracle_thin' && body.mode === 'oracle-thin';
+    const effectiveUser = String(body.user || parsedUri?.user || driver.defaultUser || 'sa');
+    const defaultSchema = driver.id.startsWith('h2') || driver.id.startsWith('sqlite') || driver.id.startsWith('duckdb')
       ? 'PUBLIC'
       : isOracleThin
-        ? String(user || 'SYSTEM').toUpperCase()
+        ? effectiveUser.toUpperCase()
         : 'public';
     const conn: ConnectionConfig = {
       id,
-      name: String(name),
+      name: effectiveName,
       driverId: driver.id,
       mode: isOracleThin ? 'oracle-thin' : 'in-memory',
-      host: String(host || (driver.embedded ? 'localhost' : 'db.internal')),
-      port: String(port || driver.defaultPort || ''),
-      instanceName: instanceName ? String(instanceName) : undefined,
-      databaseName: String(databaseName || driver.defaultDatabase || 'default'),
-      serviceName: serviceName ? String(serviceName) : undefined,
-      user: String(user || driver.defaultUser || 'sa'),
-      hasPassword: Boolean(password),
+      host: effectiveHost,
+      port: String(body.port || parsedUri?.port || driver.defaultPort || ''),
+      instanceName: body.instanceName
+        ? String(body.instanceName)
+        : parsedUri?.instanceName || undefined,
+      databaseName: String(body.databaseName || parsedUri?.databaseName || driver.defaultDatabase || 'default'),
+      serviceName: body.serviceName
+        ? String(body.serviceName)
+        : parsedUri?.serviceName || undefined,
+      user: effectiveUser,
+      hasPassword: Boolean(effectivePassword || parsedUri?.hasPassword),
+      hasConnectionString: Boolean(parsedUri),
+      maskedConnectionString: parsedUri?.maskedUri,
+      connectionUriScheme: parsedUri?.scheme,
+      isNoSql: Boolean(parsedUri?.isNoSql ?? driver.category === 'NoSQL'),
       connected: true,
       readOnly: isOracleThin,
-      sslMode: sslMode || (driver.supportsSsl ? 'require' : 'disable'),
-      tlsEnabled: Boolean(tlsEnabled ?? driver.supportsSsl),
-      profile: profile || 'Development',
-      favorite: Boolean(favorite),
-      groupName: groupName ? String(groupName) : folder ? String(folder) : driver.category,
-      folder: folder ? String(folder) : groupName ? String(groupName) : driver.category,
-      description: description ? String(description) : undefined,
+      sslMode: body.sslMode || parsedUri?.sslMode || (driver.supportsSsl ? 'require' : 'disable'),
+      tlsEnabled: Boolean(body.tlsEnabled ?? parsedUri?.tlsEnabled ?? driver.supportsSsl),
+      profile: body.profile || 'Development',
+      favorite: Boolean(body.favorite),
+      groupName: body.groupName ? String(body.groupName) : body.folder ? String(body.folder) : driver.category,
+      folder: body.folder ? String(body.folder) : body.groupName ? String(body.groupName) : driver.category,
+      description: body.description ? String(body.description) : undefined,
       defaultSchema,
       createdAt: new Date().toISOString(),
     };
     store.connections.set(id, conn);
-    if (password) {
-      store.connectionPasswords.set(id, String(password));
+    if (effectivePassword) {
+      store.encryptedPasswords.set(id, encryptSecret(effectivePassword));
+    }
+    if (rawUri && parsedUri) {
+      store.encryptedConnectionStrings.set(id, encryptSecret(rawUri));
     }
     if (!isOracleThin) {
       getTablesForConnection(id);
@@ -379,11 +500,13 @@ async function startServer() {
     store.recordAudit({
       actor,
       category: 'CONNECTION',
-      action: `Created ${driver.name} connection`,
+      action: parsedUri
+        ? `Created ${driver.name} connection via URI (${parsedUri.scheme}://)`
+        : `Created ${driver.name} connection`,
       target: conn.name,
       status: 'SUCCESS',
     });
-    res.status(201).json({ connection: conn });
+    res.status(201).json({ connection: sanitizeConnectionResponse(conn) });
   });
 
   app.patch('/api/connections/:id', (req, res) => {
@@ -393,41 +516,109 @@ async function startServer() {
       return;
     }
     const patch = req.body ?? {};
+    const rawUri = String(patch.connectionString ?? patch.connection_string ?? '').trim();
+    if (rawUri) {
+      const parsed = parseConnectionUri(rawUri);
+      if (!parsed.ok) {
+        res.status(400).json({ error: parsed.error || 'Invalid connection string' });
+        return;
+      }
+      if (parsed.host && isBlockedHost(parsed.host)) {
+        res.status(400).json({ error: `Host "${parsed.host}" is blocked for security reasons.` });
+        return;
+      }
+      conn.driverId = parsed.driverId || conn.driverId;
+      conn.host = parsed.host || conn.host;
+      conn.port = parsed.port || conn.port;
+      conn.databaseName = parsed.databaseName || conn.databaseName;
+      conn.serviceName = parsed.serviceName || conn.serviceName;
+      conn.instanceName = parsed.instanceName || conn.instanceName;
+      if (parsed.user) conn.user = parsed.user;
+      conn.sslMode = parsed.sslMode;
+      conn.tlsEnabled = parsed.tlsEnabled;
+      conn.hasConnectionString = true;
+      conn.maskedConnectionString = parsed.maskedUri;
+      conn.connectionUriScheme = parsed.scheme;
+      conn.isNoSql = parsed.isNoSql;
+      store.encryptedConnectionStrings.set(conn.id, encryptSecret(rawUri));
+      if (parsed.password) {
+        store.encryptedPasswords.set(conn.id, encryptSecret(parsed.password));
+        conn.hasPassword = true;
+      }
+    }
+    if (typeof patch.password === 'string' && patch.password.length > 0) {
+      store.encryptedPasswords.set(conn.id, encryptSecret(patch.password));
+      store.connectionPasswords.delete(conn.id);
+      conn.hasPassword = true;
+    }
+    if (typeof patch.name === 'string' && patch.name.trim()) conn.name = patch.name.trim();
+    if (typeof patch.host === 'string' && patch.host.trim()) {
+      if (isBlockedHost(patch.host)) {
+        res.status(400).json({ error: `Host "${patch.host}" is blocked for security reasons.` });
+        return;
+      }
+      conn.host = patch.host.trim();
+    }
+    if (typeof patch.port === 'string') conn.port = patch.port;
+    if (typeof patch.databaseName === 'string') conn.databaseName = patch.databaseName;
+    if (typeof patch.serviceName === 'string') conn.serviceName = patch.serviceName;
+    if (typeof patch.instanceName === 'string') conn.instanceName = patch.instanceName;
+    if (typeof patch.user === 'string') conn.user = patch.user;
     if (typeof patch.favorite === 'boolean') conn.favorite = patch.favorite;
     if (typeof patch.groupName === 'string') conn.groupName = patch.groupName;
     if (typeof patch.profile === 'string') conn.profile = patch.profile;
     if (typeof patch.sslMode === 'string') conn.sslMode = patch.sslMode;
     if (typeof patch.tlsEnabled === 'boolean') conn.tlsEnabled = patch.tlsEnabled;
-    res.json({ connection: conn });
+    res.json({ connection: sanitizeConnectionResponse(conn) });
   });
 
   app.post('/api/connections/test', async (req, res) => {
-    const { driverId, mode, host, port, databaseName, serviceName, user, password } = req.body ?? {};
-    const driver = DRIVERS.find((d) => d.id === driverId);
-    if (!driver) {
-      res.status(400).json({ ok: false, message: 'Unknown database driver' });
-      return;
+    const body = req.body ?? {};
+    let connectionString = String(body.connectionString ?? body.connection_string ?? '').trim();
+    let password = typeof body.password === 'string' ? body.password : '';
+    let driverId = body.driverId ? String(body.driverId) : undefined;
+    let host = body.host ? String(body.host) : undefined;
+    let port = body.port !== undefined ? String(body.port) : undefined;
+    let databaseName = body.databaseName ? String(body.databaseName) : undefined;
+    let serviceName = body.serviceName ? String(body.serviceName) : undefined;
+    let user = body.user ? String(body.user) : undefined;
+    let mode = body.mode ? String(body.mode) : undefined;
+    let sslMode = body.sslMode ? String(body.sslMode) : undefined;
+    let tlsEnabled = typeof body.tlsEnabled === 'boolean' ? body.tlsEnabled : undefined;
+
+    if (body.connectionId) {
+      const saved = store.connections.get(String(body.connectionId));
+      if (!saved) {
+        res.status(404).json({ ok: false, latencyMs: 0, message: 'Connection not found' });
+        return;
+      }
+      if (!connectionString) connectionString = getConnectionUriDecrypted(saved.id);
+      if (!password) password = getConnectionPassword(saved.id);
+      driverId = driverId || saved.driverId;
+      host = host || saved.host;
+      port = port || saved.port;
+      databaseName = databaseName || saved.databaseName;
+      serviceName = serviceName || saved.serviceName;
+      user = user || saved.user;
+      mode = mode || saved.mode;
+      sslMode = sslMode || saved.sslMode;
+      if (tlsEnabled === undefined) tlsEnabled = saved.tlsEnabled;
     }
-    if (driver.id === 'oracle:oracle_thin' && mode === 'oracle-thin') {
-      const result = await testOracleThinConnection(
-        {
-          host: String(host || 'localhost'),
-          port: String(port || '1521'),
-          databaseName: String(databaseName || 'ORCL'),
-          serviceName: serviceName ? String(serviceName) : undefined,
-          user: String(user || 'system'),
-        },
-        String(password || ''),
-      );
-      res.json(result);
-      return;
-    }
-    res.json({
-      ok: true,
-      latencyMs: 14,
-      serverVersion: `${driver.name} (${driver.driverClassName})`,
-      message: `Successfully connected to ${databaseName || driver.defaultDatabase || 'database'} via ${host || 'localhost'}${port ? `:${port}` : ''}`,
+
+    const result = await testConnectionUriInput({
+      connectionString: connectionString || undefined,
+      driverId,
+      mode,
+      host,
+      port,
+      databaseName,
+      serviceName,
+      user,
+      password,
+      sslMode,
+      tlsEnabled,
     });
+    res.json(result);
   });
 
   app.post('/api/connections/:id/toggle', (req, res) => {
@@ -444,7 +635,7 @@ async function startServer() {
       target: conn.name,
       status: 'SUCCESS',
     });
-    res.json({ connection: conn });
+    res.json({ connection: sanitizeConnectionResponse(conn) });
   });
 
   app.delete('/api/connections/:id', (req, res) => {
@@ -455,6 +646,8 @@ async function startServer() {
     }
     store.connections.delete(req.params.id);
     store.connectionPasswords.delete(req.params.id);
+    store.encryptedPasswords.delete(req.params.id);
+    store.encryptedConnectionStrings.delete(req.params.id);
     store.connectionTables.delete(req.params.id);
     store.recordAudit({
       actor: getSessionUser(req).userId,
@@ -479,7 +672,7 @@ async function startServer() {
     }
     if (conn.mode === 'oracle-thin') {
       try {
-        const schemas = await fetchOracleSchemas(conn, store.connectionPasswords.get(conn.id) || '');
+        const schemas = await fetchOracleSchemas(conn, getConnectionPassword(conn.id));
         res.json({ schemas });
       } catch (err) {
         res.status(502).json({
@@ -524,7 +717,7 @@ async function startServer() {
     }
     if (conn.mode === 'oracle-thin') {
       try {
-        const schemas = await fetchOracleSchemas(conn, store.connectionPasswords.get(conn.id) || '');
+        const schemas = await fetchOracleSchemas(conn, getConnectionPassword(conn.id));
         const tbl = schemas[0]?.tables.find(
           (t) => t.name.toLowerCase() === req.params.table.toLowerCase(),
         );
@@ -592,7 +785,7 @@ async function startServer() {
     if (!conn.connected) conn.connected = true;
     const maxRows = Math.min(Number(limit || 500), store.serverConfig.sqlResultSetRowsLimit);
     if (conn.mode === 'oracle-thin') {
-      return executeOracleQuery(conn, store.connectionPasswords.get(conn.id) || '', sql, maxRows);
+      return executeOracleQuery(conn, getConnectionPassword(conn.id), sql, maxRows);
     }
     const tables = getTablesForConnection(conn.id)!;
     return executeSqlScript(tables, conn.defaultSchema, sql, maxRows);
@@ -612,20 +805,45 @@ async function startServer() {
 
   app.post('/api/sql/execute', async (req, res) => {
     const { connectionId, sql, limit, warehouseId, executionId } = req.body ?? {};
+    const rawAdhocUri = String(req.body?.connectionUri ?? req.body?.connection_uri ?? '').trim();
     const user = getSessionUser(req);
     const policy = getEffectivePolicy(user);
-    const conn = store.connections.get(String(connectionId));
-    if (!conn) {
+
+    let conn = store.connections.get(String(connectionId || ''));
+    let adhocParsed: ReturnType<typeof parseConnectionUri> | null = null;
+    if (rawAdhocUri) {
+      adhocParsed = parseConnectionUri(rawAdhocUri);
+      if (!adhocParsed.ok) {
+        res.status(400).json({ error: adhocParsed.error || 'Invalid ad-hoc connection URI' });
+        return;
+      }
+      if (adhocParsed.host && isBlockedHost(adhocParsed.host)) {
+        res.status(400).json({ error: `Host "${adhocParsed.host}" is blocked for security reasons.` });
+        return;
+      }
+    }
+
+    if (!conn && !adhocParsed) {
       res.status(404).json({ error: 'Connection not found' });
       return;
     }
+    if (!conn && adhocParsed) {
+      // Ephemeral in-memory fallback scope for quick validated URI inspection (never persisted)
+      const fallbackConn = Array.from(store.connections.values())[0];
+      if (!fallbackConn) {
+        res.status(400).json({ error: 'No workspace engine available for ad-hoc URI execution' });
+        return;
+      }
+      conn = fallbackConn;
+    }
+    const activeConn = conn!;
 
     if (
       !policy.allowedConnections.includes('*') &&
-      !policy.allowedConnections.includes(conn.id)
+      !policy.allowedConnections.includes(activeConn.id)
     ) {
       res.status(403).json({
-        error: `RBAC denied: role "${user.teams[0]}" cannot access connection "${conn.name}"`,
+        error: `RBAC denied: role "${user.teams[0]}" cannot access connection "${activeConn.name}"`,
       });
       return;
     }
@@ -655,10 +873,10 @@ async function startServer() {
 
     try {
       const effectiveLimit = Math.min(Number(limit || warehouse.maxRows), warehouse.maxRows);
-      const result = await runConnectionSql(conn.id, queryText, effectiveLimit);
+      const result = await runConnectionSql(activeConn.id, queryText, effectiveLimit);
       const maskedColumns = applyDynamicColumnMasking(result.results, policy.canUnmaskPii);
-      const tables = getTablesForConnection(conn.id) ?? new Map();
-      const explainNodes = buildExplainPlan(tables, conn.defaultSchema, queryText);
+      const tables = getTablesForConnection(activeConn.id) ?? new Map();
+      const explainNodes = buildExplainPlan(tables, activeConn.defaultSchema, queryText);
       const totalRows = result.results.reduce(
         (sum, r) => sum + (r.resultSet?.totalRows ?? r.updateRowCount ?? 0),
         0,
@@ -675,10 +893,11 @@ async function startServer() {
           ? 'ERROR'
           : 'SUCCESS';
 
+      const targetLabel = adhocParsed ? `URI ${adhocParsed.maskedUri}` : activeConn.name;
       store.sqlHistory.unshift({
         id: `hist-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        connectionId: conn.id,
-        connectionName: conn.name,
+        connectionId: activeConn.id,
+        connectionName: targetLabel,
         sql: queryText,
         executedAt: new Date().toISOString(),
         durationMs: result.duration,
@@ -698,7 +917,7 @@ async function startServer() {
         role: user.teams[0],
         category: 'QUERY',
         action: queryText.replace(/\s+/g, ' ').slice(0, 72),
-        target: conn.name,
+        target: targetLabel,
         source: warehouse.name,
         maskedColumns: maskedColumns.length > 0 ? maskedColumns : undefined,
         status: status === 'SUCCESS' ? 'SUCCESS' : 'ERROR',

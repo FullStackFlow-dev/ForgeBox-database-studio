@@ -86,6 +86,7 @@ export const ConnectionsHubView: React.FC<ConnectionsHubViewProps> = ({
     setTestBanner(null);
     try {
       const res = await api.testConnection({
+        connectionId: conn.id,
         driverId: conn.driverId,
         mode: conn.mode,
         host: conn.host,
@@ -227,10 +228,17 @@ export const ConnectionsHubView: React.FC<ConnectionsHubViewProps> = ({
                           size={30}
                         />
                         <div>
-                          <div className="font-semibold">{conn.name}</div>
-                          <div className="text-[11px] text-slate-500 font-mono">
-                            {conn.host}
-                            {conn.port ? `:${conn.port}` : ''} · {conn.databaseName}
+                          <div className="font-semibold flex items-center gap-1.5">
+                            <span>{conn.name}</span>
+                            {conn.hasConnectionString && (
+                              <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-600 dark:text-sky-400">
+                                {t('conn.uri_badge')}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-500 font-mono truncate max-w-xs">
+                            {conn.maskedConnectionString ||
+                              `${conn.host}${conn.port ? `:${conn.port}` : ''} · ${conn.databaseName}`}
                           </div>
                         </div>
                       </div>

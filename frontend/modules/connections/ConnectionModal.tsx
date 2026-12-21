@@ -1,7 +1,26 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, Database, ExternalLink, Lock, Plug, Search, Star, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Database,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  Link2,
+  Lock,
+  Plug,
+  Search,
+  SlidersHorizontal,
+  Star,
+  X,
+} from 'lucide-react';
 import type { DriverCategory, DriverInfo } from '../../shared/types';
 import { resolveConnectorForDriver } from '../../shared/connectorRegistry';
+import {
+  buildConnectionUriFromFields,
+  getConnectionUriSyntaxExample,
+  parseConnectionUri,
+} from '../../shared/connectionUriParser';
 import { ConnectorLogo } from './ConnectorLogo';
 import { api } from '../../services/api/client';
 import { useI18n } from '../../shared/i18n';
@@ -54,8 +73,13 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
   const [profile, setProfile] = useState<'Production' | 'Staging' | 'Development' | 'Analytics'>('Development');
   const [groupName, setGroupName] = useState('');
   const [favorite, setFavorite] = useState(false);
+  const [inputMode, setInputMode] = useState<'params' | 'uri'>('params');
+  const [connectionString, setConnectionString] = useState('');
+  const [showUri, setShowUri] = useState(false);
+  const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [saving, setSaving] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   const visibleDrivers = useMemo(() => {
     const q = driverSearch.trim().toLowerCase();
@@ -79,11 +103,82 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
   const isOracle =
     selectedDriver?.id === 'oracle:oracle_thin' || selectedDriver?.id === 'cloud:oci_autonomous';
 
+  const parsedUri = useMemo(() => {
+    const trimmed = connectionString.trim();
+    if (!trimmed) return null;
+    return parseConnectionUri(trimmed);
+  }, [connectionString]);
+
+  function applyParsedToFields(parsed: ReturnType<typeof parseConnectionUri>) {
+    if (!parsed.ok) return;
+    const matchedDriver = drivers.find((d) => d.id === parsed.driverId);
+    if (matchedDriver) {
+      setSelectedDriver(matchedDriver);
+    }
+    if (parsed.host) setHost(parsed.host);
+    if (parsed.port) setPort(parsed.port);
+    if (parsed.databaseName) setDatabaseName(parsed.databaseName);
+    if (parsed.serviceName) setServiceName(parsed.serviceName);
+    if (parsed.instanceName) setInstanceName(parsed.instanceName);
+    if (parsed.user) setUser(parsed.user);
+    if (parsed.password) setPassword(parsed.password);
+    setSslMode(parsed.sslMode);
+    setTlsEnabled(parsed.tlsEnabled);
+  }
+
+  function switchInputMode(nextMode: 'params' | 'uri') {
+    if (nextMode === inputMode) return;
+    setTestResult(null);
+    setSubmitError(null);
+    if (nextMode === 'params' && parsedUri?.ok) {
+      applyParsedToFields(parsedUri);
+    } else if (nextMode === 'uri' && !connectionString.trim() && (host.trim() || databaseName.trim())) {
+      const built = buildConnectionUriFromFields({
+        driverId: selectedDriver.id,
+        host: host.trim(),
+        port: port.trim(),
+        databaseName: databaseName.trim(),
+        serviceName: serviceName.trim(),
+        instanceName: instanceName.trim(),
+        user: user.trim(),
+        password,
+        sslMode,
+        tlsEnabled,
+      });
+      if (built) setConnectionString(built);
+    }
+    setInputMode(nextMode);
+  }
+
+  function handleUriChange(val: string) {
+    setConnectionString(val);
+    setTestResult(null);
+    setSubmitError(null);
+    const trimmed = val.trim();
+    if (!trimmed) return;
+    const parsed = parseConnectionUri(trimmed);
+    if (parsed.ok) {
+      const matched = drivers.find((d) => d.id === parsed.driverId);
+      if (matched && matched.id !== selectedDriver.id) {
+        setSelectedDriver(matched);
+      }
+    }
+  }
+
+  function handleInsertSyntaxExample() {
+    const example = getConnectionUriSyntaxExample(selectedDriver.id);
+    setConnectionString(example);
+    setShowUri(true);
+    setTestResult(null);
+    setSubmitError(null);
+  }
+
   function pickDriver(d: DriverInfo) {
     setSelectedDriver(d);
     setTlsEnabled(Boolean(d.supportsSsl));
     setSslMode(d.supportsSsl ? 'require' : 'disable');
     setTestResult(null);
+    setSubmitError(null);
   }
 
   function applyDriverDefaults() {
@@ -99,36 +194,96 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
 
   async function handleTest() {
     setTestResult(null);
-    const res = await api.testConnection({
-      driverId: selectedDriver.id,
-      mode: isOracle ? oracleMode : 'in-memory',
-      host,
-      port,
-      databaseName,
-      serviceName: isOracle ? serviceName : undefined,
-      user,
-      password,
-    });
-    setTestResult({ ok: res.ok, message: `${res.message} (${res.latencyMs} ms)` });
+    setSubmitError(null);
+    setTesting(true);
+    try {
+      const res =
+        inputMode === 'uri'
+          ? await api.testConnection({ connectionString: connectionString.trim() })
+          : await api.testConnection({
+              driverId: selectedDriver.id,
+              mode: isOracle ? oracleMode : 'in-memory',
+              host,
+              port,
+              databaseName,
+              serviceName: isOracle ? serviceName : undefined,
+              user,
+              password,
+              sslMode,
+              tlsEnabled,
+            });
+      setTestResult({ ok: res.ok, message: `${res.message} (${res.latencyMs} ms)` });
+    } catch (err) {
+      setTestResult({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Test failed',
+      });
+    } finally {
+      setTesting(false);
+    }
   }
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
+    setSubmitError(null);
+    if (inputMode === 'uri') {
+      if (!connectionString.trim()) {
+        setSubmitError(
+          lang === 'fr'
+            ? 'Veuillez saisir une chaîne de connexion valide.'
+            : 'Please enter a valid connection string.',
+        );
+        return;
+      }
+      if (parsedUri && !parsedUri.ok) {
+        setSubmitError(parsedUri.error || 'Invalid connection string');
+        return;
+      }
+    }
+
     setSaving(true);
     try {
+      const effectiveDriverId =
+        inputMode === 'uri' && parsedUri?.ok ? parsedUri.driverId || selectedDriver.id : selectedDriver.id;
+      const effectiveHost =
+        inputMode === 'uri' && parsedUri?.ok ? parsedUri.host || host : host;
+      const effectivePort =
+        inputMode === 'uri' && parsedUri?.ok ? parsedUri.port || port : port;
+      const effectiveDb =
+        inputMode === 'uri' && parsedUri?.ok ? parsedUri.databaseName || databaseName : databaseName;
+      const effectiveService =
+        inputMode === 'uri' && parsedUri?.ok
+          ? parsedUri.serviceName
+          : isOracle
+            ? serviceName
+            : undefined;
+      const effectiveInstance =
+        inputMode === 'uri' && parsedUri?.ok ? parsedUri.instanceName : instanceName;
+      const effectiveUser =
+        inputMode === 'uri' && parsedUri?.ok ? parsedUri.user || user : user;
+      const effectiveSsl =
+        inputMode === 'uri' && parsedUri?.ok ? parsedUri.sslMode : sslMode;
+      const effectiveTls =
+        inputMode === 'uri' && parsedUri?.ok ? parsedUri.tlsEnabled : tlsEnabled;
+      const fallbackName =
+        inputMode === 'uri' && parsedUri?.ok
+          ? `${parsedUri.engineLabel} (${parsedUri.databaseName || parsedUri.host || 'URI'})`
+          : '';
+
       await api.createConnection({
-        name,
-        driverId: selectedDriver.id,
+        name: name.trim() || fallbackName,
+        driverId: effectiveDriverId,
+        connectionString: inputMode === 'uri' ? connectionString.trim() : undefined,
         mode: isOracle ? oracleMode : 'in-memory',
-        host,
-        port,
-        instanceName,
-        databaseName,
-        serviceName: isOracle ? serviceName : undefined,
-        user,
-        password: password || undefined,
-        sslMode,
-        tlsEnabled,
+        host: effectiveHost,
+        port: effectivePort,
+        instanceName: effectiveInstance,
+        databaseName: effectiveDb,
+        serviceName: effectiveService,
+        user: effectiveUser,
+        password: inputMode === 'params' ? password || undefined : undefined,
+        sslMode: effectiveSsl,
+        tlsEnabled: effectiveTls,
         profile,
         favorite,
         groupName,
@@ -136,6 +291,8 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
       });
       await onCreated();
       onClose();
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : 'Creation failed');
     } finally {
       setSaving(false);
     }
@@ -309,25 +466,222 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
             </div>
           )}
 
-          {/* Connection Parameters */}
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
-            <span>
-              {lang === 'fr'
-                ? 'Renseignez les paramètres cibles de votre instance ou utilisez les valeurs indicatives du pilote.'
-                : 'Enter your target instance parameters or apply the driver defaults explicitly.'}
-            </span>
-            <button
-              type="button"
-              onClick={applyDriverDefaults}
-              className={`px-2.5 py-1 rounded border text-[11px] font-medium cursor-pointer ${
-                darkMode ? 'border-slate-700 hover:bg-slate-800 text-sky-400' : 'border-slate-300 hover:bg-slate-50 text-sky-700'
+          {/* Mode Toggle: Parameters vs Connection String (URI) */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div
+              className={`inline-flex items-center p-0.5 rounded-lg border text-xs ${borderCls} ${
+                darkMode ? 'bg-slate-950' : 'bg-slate-100'
               }`}
             >
-              {lang === 'fr' ? 'Pré-remplir valeurs pilote' : 'Fill driver defaults'}
-            </button>
+              <button
+                type="button"
+                onClick={() => switchInputMode('params')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-medium cursor-pointer transition-colors ${
+                  inputMode === 'params'
+                    ? darkMode
+                      ? 'bg-slate-800 text-sky-400'
+                      : 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-200'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                {t('conn.mode_params')}
+              </button>
+              <button
+                type="button"
+                onClick={() => switchInputMode('uri')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-medium cursor-pointer transition-colors ${
+                  inputMode === 'uri'
+                    ? darkMode
+                      ? 'bg-slate-800 text-sky-400'
+                      : 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-200'
+                }`}
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                {t('conn.mode_uri')}
+              </button>
+            </div>
+
+            {inputMode === 'params' ? (
+              <button
+                type="button"
+                onClick={applyDriverDefaults}
+                className={`px-2.5 py-1 rounded border text-[11px] font-medium cursor-pointer ${
+                  darkMode ? 'border-slate-700 hover:bg-slate-800 text-sky-400' : 'border-slate-300 hover:bg-slate-50 text-sky-700'
+                }`}
+              >
+                {lang === 'fr' ? 'Pré-remplir valeurs pilote' : 'Fill driver defaults'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleInsertSyntaxExample}
+                className={`px-2.5 py-1 rounded border text-[11px] font-medium cursor-pointer ${
+                  darkMode ? 'border-slate-700 hover:bg-slate-800 text-sky-400' : 'border-slate-300 hover:bg-slate-50 text-sky-700'
+                }`}
+              >
+                {t('conn.uri_insert_example')}
+              </button>
+            )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          {inputMode === 'uri' ? (
+            <div className="space-y-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <label className="space-y-1 sm:col-span-2">
+                  <span className="font-medium text-slate-500">{t('conn.name')}</span>
+                  <input
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder={
+                      lang === 'fr'
+                        ? `Nom optionnel (auto-généré si vide)`
+                        : `Optional name (auto-generated if empty)`
+                    }
+                    className={inputCls}
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-medium text-slate-500">{t('conn.profile')}</span>
+                  <select
+                    value={profile}
+                    onChange={(e) => setProfile(e.target.value as typeof profile)}
+                    className={inputCls}
+                  >
+                    <option value="Development">Development</option>
+                    <option value="Staging">Staging</option>
+                    <option value="Production">Production</option>
+                    <option value="Analytics">Analytics</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-slate-500 flex items-center gap-1.5">
+                    <Lock className="w-3 h-3" /> {t('conn.uri_label')}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowUri((v) => !v)}
+                    className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-sky-600 cursor-pointer"
+                  >
+                    {showUri ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                    {showUri ? t('conn.uri_hide') : t('conn.uri_show')}
+                  </button>
+                </div>
+                <input
+                  type={showUri ? 'text' : 'password'}
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={connectionString}
+                  onChange={(e) => handleUriChange(e.target.value)}
+                  placeholder={t('conn.uri_placeholder')}
+                  className={`${inputCls} font-mono`}
+                />
+                <p className="text-[11px] text-slate-500">
+                  {lang === 'fr'
+                    ? 'SGBDR & NoSQL pris en charge : postgresql://, mysql://, mariadb://, sqlserver://, JDBC/ODBC, oracle://, sqlite:///, snowflake://, bigquery://, redshift://, clickhouse://, duckdb://, mongodb+srv://, redis://, rediss://, valkey://, elasticsearch://, opensearch://, cassandra://, scylladb://, couchbase://, dynamodb://, neo4j+s://, bolt://, cosmosdb://'
+                    : 'Supported RDBMS & NoSQL: postgresql://, mysql://, mariadb://, sqlserver://, JDBC/ODBC, oracle://, sqlite:///, snowflake://, bigquery://, redshift://, clickhouse://, duckdb://, mongodb+srv://, redis://, rediss://, valkey://, elasticsearch://, opensearch://, cassandra://, scylladb://, couchbase://, dynamodb://, neo4j+s://, bolt://, cosmosdb://'}
+                </p>
+              </div>
+
+              {parsedUri && parsedUri.ok && (
+                <div
+                  className={`p-3 rounded-lg border space-y-2 ${borderCls} ${
+                    darkMode ? 'bg-slate-950/70' : 'bg-slate-50'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <ConnectorLogo
+                        driverId={parsedUri.driverId}
+                        nameHint={parsedUri.engineLabel}
+                        darkMode={darkMode}
+                        size={26}
+                      />
+                      <span className="font-semibold">
+                        {t('conn.uri_detected')} : {parsedUri.engineLabel}
+                      </span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-600 dark:text-sky-400 font-mono">
+                        {parsedUri.scheme}
+                      </span>
+                    </div>
+                    <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
+                      {parsedUri.hasPassword
+                        ? lang === 'fr'
+                          ? 'Secret détecté (masqué & chiffré)'
+                          : 'Secret detected (masked & encrypted)'
+                        : lang === 'fr'
+                          ? 'Sans mot de passe'
+                          : 'No password'}
+                    </span>
+                  </div>
+                  <div className="font-mono text-[11px] text-slate-500 break-all">
+                    {parsedUri.maskedUri}
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-[11px]">
+                    <div>
+                      <span className="text-slate-400">{t('conn.host')}: </span>
+                      <span className="font-mono">{parsedUri.host || 'embedded'}</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400">{t('conn.port')}: </span>
+                      <span className="font-mono">{parsedUri.port || '—'}</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400">{t('conn.database')}: </span>
+                      <span className="font-mono">{parsedUri.serviceName || parsedUri.databaseName || '—'}</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400">TLS: </span>
+                      <span>{parsedUri.tlsEnabled ? parsedUri.sslMode : 'disable'}</span>
+                    </div>
+                  </div>
+                  {parsedUri.warnings.length > 0 && (
+                    <div className="text-[11px] text-amber-600 dark:text-amber-400 flex items-start gap-1.5 pt-1">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      <span>{parsedUri.warnings.join(' · ')}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {parsedUri && !parsedUri.ok && (
+                <div className="p-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-400 text-xs flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{parsedUri.error}</span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <label className="space-y-1 flex-1 min-w-44">
+                  <span className="font-medium text-slate-500">{t('conn.group')}</span>
+                  <input
+                    value={groupName}
+                    onChange={(e) => setGroupName(e.target.value)}
+                    placeholder={
+                      lang === 'fr'
+                        ? `Dossier / Groupe (optionnel)`
+                        : `Folder / Group (optional)`
+                    }
+                    className={inputCls}
+                  />
+                </label>
+                <label className="inline-flex items-center gap-2 cursor-pointer pt-5">
+                  <input
+                    type="checkbox"
+                    checked={favorite}
+                    onChange={(e) => setFavorite(e.target.checked)}
+                  />
+                  <Star className={`w-3.5 h-3.5 ${favorite ? 'text-amber-500 fill-amber-500' : 'text-slate-400'}`} />
+                  <span>{t('conn.mark_favorite')}</span>
+                </label>
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
             <label className="space-y-1 sm:col-span-2">
               <span className="font-medium text-slate-500">{t('conn.name')}</span>
               <input
@@ -482,7 +836,15 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
                 <span>{t('conn.mark_favorite')}</span>
               </label>
             </div>
-          </div>
+            </div>
+          )}
+
+          {submitError && (
+            <div className="flex items-center gap-2 p-2.5 rounded-lg border bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-400 text-xs">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{submitError}</span>
+            </div>
+          )}
 
           {testResult && (
             <div
@@ -501,12 +863,17 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
             <button
               type="button"
               onClick={handleTest}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer ${
+              disabled={testing}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer disabled:opacity-50 ${
                 darkMode ? 'border-slate-700 hover:bg-slate-800' : 'border-slate-300 hover:bg-slate-50'
               }`}
             >
               <Plug className="w-3.5 h-3.5" />
-              {t('conn.test_btn')}
+              {testing
+                ? t('conn.testing')
+                : inputMode === 'uri'
+                  ? t('conn.uri_test_btn')
+                  : t('conn.test_btn')}
             </button>
 
             <div className="flex items-center gap-2">

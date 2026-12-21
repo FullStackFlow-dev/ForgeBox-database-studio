@@ -426,6 +426,76 @@ export const DRIVERS: DriverInfo[] = [
     description: 'Apache Avro event stream files',
     badgeColor: '#7C3AED',
   },
+  {
+    id: 'clickhouse:clickhouse_jdbc',
+    name: 'ClickHouse',
+    driverClassName: 'com.clickhouse.jdbc.ClickHouseDriver',
+    defaultPort: '8123',
+    defaultDatabase: 'default',
+    defaultUser: 'default',
+    category: 'Analytical',
+    supportsSsl: true,
+    description: 'High-performance columnar OLAP database',
+    badgeColor: '#F59E0B',
+  },
+  {
+    id: 'duckdb:duckdb_jdbc',
+    name: 'DuckDB',
+    driverClassName: 'org.duckdb.DuckDBDriver',
+    defaultDatabase: ':memory:',
+    category: 'Embedded',
+    embedded: true,
+    description: 'In-process analytical SQL database',
+    badgeColor: '#EAB308',
+  },
+  {
+    id: 'nosql:opensearch',
+    name: 'OpenSearch',
+    driverClassName: 'org.opensearch.jdbc.OpenSearchDriver',
+    defaultPort: '9200',
+    defaultDatabase: 'logs-prod',
+    defaultUser: 'admin',
+    category: 'NoSQL',
+    supportsSsl: true,
+    description: 'Open-source distributed search & analytics engine',
+    badgeColor: '#005EB8',
+  },
+  {
+    id: 'nosql:scylladb',
+    name: 'ScyllaDB',
+    driverClassName: 'com.scylladb.driver.ScyllaSession',
+    defaultPort: '9042',
+    defaultDatabase: 'analytics_ks',
+    defaultUser: 'cassandra',
+    category: 'NoSQL',
+    supportsSsl: true,
+    description: 'Low-latency CQL-compatible wide-column NoSQL store',
+    badgeColor: '#0EA5E9',
+  },
+  {
+    id: 'nosql:valkey',
+    name: 'Valkey',
+    driverClassName: 'io.valkey.client.ValkeyClient',
+    defaultPort: '6379',
+    defaultDatabase: '0',
+    defaultUser: 'default',
+    category: 'NoSQL',
+    supportsSsl: true,
+    description: 'Open-source Redis-compatible in-memory key-value store',
+    badgeColor: '#7C3AED',
+  },
+  {
+    id: 'nosql:cosmosdb',
+    name: 'Azure Cosmos DB',
+    driverClassName: 'com.azure.cosmos.CosmosClient',
+    defaultPort: '443',
+    defaultDatabase: 'app_db',
+    defaultUser: 'account',
+    category: 'NoSQL',
+    supportsSsl: true,
+    description: 'Microsoft globally distributed multi-model NoSQL database',
+    badgeColor: '#0078D4',
+  },
 ];
 
 function createChinookTables(): Map<string, TableData> {
@@ -671,6 +741,8 @@ class ForgeBoxStore {
   startedAt = Date.now();
   connections = new Map<string, ConnectionConfig>();
   connectionPasswords = new Map<string, string>();
+  encryptedPasswords = new Map<string, string>();
+  encryptedConnectionStrings = new Map<string, string>();
   connectionTables = new Map<string, Map<string, TableData>>();
   connectionRoutines = new Map<string, DatabaseRoutineObject[]>();
   connectionPrincipals = new Map<string, DatabasePrincipal[]>();

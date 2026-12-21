@@ -31,6 +31,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from app.database import get_db, is_serverless_runtime
 from app.models import ComputeWarehouseRecord, ConnectionRecord, NotebookRecord
 from app.python_kernel_manager import python_kernel_manager
+from app.connection_uri import is_blocked_host, parse_connection_uri
 
 router = APIRouter(prefix="/api/notebooks", tags=["notebooks"])
 
@@ -347,8 +348,39 @@ async def _gateway_action(action: str, kernel_id: str | None = None, kernel_name
         return {"ok": False, "state": "error", "message": f"Jupyter Gateway unreachable: {type(exc).__name__}"}
 
 
-async def _execute_python_on_gateway(kernel_id: str, code: str, timeout_s: float) -> tuple[list[dict[str, Any]], str]:
-    """Execute Python 3 code over Jupyter Kernel Gateway WebSocket channels with strict timeout."""
+def _redact_secrets_in_text(text_val: str, secrets: dict[str, str] | None) -> str:
+    if not text_val or not secrets:
+        return text_val
+    out = text_val
+    for val in secrets.values():
+        if val and len(val) >= 6 and val in out:
+            out = out.replace(val, "[REDACTED_SECRET]")
+    return out
+
+
+def _redact_output(output: dict[str, Any], secrets: dict[str, str] | None) -> dict[str, Any]:
+    if not secrets:
+        return output
+    kind = output.get("output_type")
+    if kind == "stream":
+        output["text"] = [_redact_secrets_in_text(str(t), secrets) for t in (output.get("text") or [])]
+    elif kind == "error":
+        output["evalue"] = _redact_secrets_in_text(str(output.get("evalue") or ""), secrets)
+        output["traceback"] = [_redact_secrets_in_text(str(t), secrets) for t in (output.get("traceback") or [])]
+    elif kind in {"display_data", "execute_result"} and isinstance(output.get("data"), dict):
+        plain = output["data"].get("text/plain")
+        if isinstance(plain, list):
+            output["data"]["text/plain"] = [_redact_secrets_in_text(str(t), secrets) for t in plain]
+    return output
+
+
+async def _execute_python_on_gateway(
+    kernel_id: str,
+    code: str,
+    timeout_s: float,
+    secrets: dict[str, str] | None = None,
+) -> tuple[list[dict[str, Any]], str]:
+    """Execute Python 3 / %pip code over Jupyter Kernel Gateway WebSocket channels with secret sync & redaction."""
     base_url = get_gateway_url()
     if not base_url:
         return (
@@ -370,8 +402,8 @@ async def _execute_python_on_gateway(kernel_id: str, code: str, timeout_s: float
                 {
                     "output_type": "error",
                     "ename": "DependencyMissingError",
-                    "evalue": "Optional package 'websockets' is required for Python execution on jupyter_gateway.",
-                    "traceback": ["Install websockets or switch to NOTEBOOK_KERNEL_MODE=mock_sql."],
+                    "evalue": "Package 'websockets' is required for Python execution on jupyter_gateway.",
+                    "traceback": ["Install websockets (included in backend/requirements.txt)."],
                 }
             ],
             "error",
@@ -383,35 +415,69 @@ async def _execute_python_on_gateway(kernel_id: str, code: str, timeout_s: float
     if token:
         ws_url = f"{ws_url}?token={token}"
 
-    msg_id = uuid.uuid4().hex
-    execute_msg = {
-        "header": {
-            "msg_id": msg_id,
-            "username": "forgebox",
-            "session": uuid.uuid4().hex,
-            "msg_type": "execute_request",
-            "version": "5.3",
-        },
-        "parent_header": {},
-        "metadata": {},
-        "content": {
-            "code": code,
-            "silent": False,
-            "store_history": True,
-            "user_expressions": {},
-            "allow_stdin": False,
-            "stop_on_error": True,
-        },
-        "channel": "shell",
-    }
+    session_id = uuid.uuid4().hex
 
+    def _build_execute_msg(req_id: str, payload_code: str, silent: bool = False) -> dict[str, Any]:
+        return {
+            "header": {
+                "msg_id": req_id,
+                "username": "forgebox",
+                "session": session_id,
+                "msg_type": "execute_request",
+                "version": "5.3",
+            },
+            "parent_header": {},
+            "metadata": {},
+            "content": {
+                "code": payload_code,
+                "silent": silent,
+                "store_history": not silent,
+                "user_expressions": {},
+                "allow_stdin": False,
+                "stop_on_error": True,
+            },
+            "channel": "shell",
+        }
+
+    msg_id = uuid.uuid4().hex
     outputs: list[dict[str, Any]] = []
     status = "ok"
     deadline = time.monotonic() + timeout_s
+    connect_kwargs: dict[str, Any] = {"open_timeout": 5.0, "max_size": 2_000_000}
+    if token:
+        connect_kwargs["additional_headers"] = {"Authorization": f"token {token}"}
 
     try:
-        async with websockets.connect(ws_url, open_timeout=5.0, max_size=512_000) as ws:
-            await ws.send(json.dumps(execute_msg))
+        try:
+            ws_ctx = websockets.connect(ws_url, **connect_kwargs)
+        except TypeError:
+            connect_kwargs.pop("additional_headers", None)
+            ws_ctx = websockets.connect(ws_url, **connect_kwargs)
+
+        async with ws_ctx as ws:
+            # Silent sync of authorized ForgeBox secrets + google namespace refresh (never echoed/logged)
+            if secrets is not None:
+                sync_id = uuid.uuid4().hex
+                sync_code = (
+                    f"__FORGEBOX_SECRETS__ = {json.dumps(secrets)}\n"
+                    "try:\n"
+                    "  import importlib\n"
+                    "  importlib.invalidate_caches()\n"
+                    "  if '_sync_google_namespace' in globals(): _sync_google_namespace()\n"
+                    "except Exception:\n"
+                    "  pass\n"
+                )
+                await ws.send(json.dumps(_build_execute_msg(sync_id, sync_code, silent=True)))
+                sync_deadline = time.monotonic() + 5.0
+                while time.monotonic() < sync_deadline:
+                    raw_sync = await asyncio.wait_for(ws.recv(), timeout=max(0.1, sync_deadline - time.monotonic()))
+                    sync_msg = json.loads(raw_sync)
+                    if (sync_msg.get("parent_header") or {}).get("msg_id") == sync_id and (
+                        (sync_msg.get("header") or {}).get("msg_type") == "execute_reply"
+                    ):
+                        break
+
+            await ws.send(json.dumps(_build_execute_msg(msg_id, code, silent=False)))
             while time.monotonic() < deadline:
                 remaining = max(0.1, deadline - time.monotonic())
                 raw_msg = await asyncio.wait_for(ws.recv(), timeout=remaining)
@@ -426,7 +492,7 @@ async def _execute_python_on_gateway(kernel_id: str, code: str, timeout_s: float
                         {"output_type": "stream", "name": content.get("name", "stdout"), "text": content.get("text", "")}
                     )
                     if sanitized:
-                        outputs.append(sanitized)
+                        outputs.append(_redact_output(sanitized, secrets))
                 elif msg_type in {"display_data", "execute_result"}:
                     sanitized = _sanitize_output(
                         {
@@ -437,7 +503,7 @@ async def _execute_python_on_gateway(kernel_id: str, code: str, timeout_s: float
                         }
                     )
                     if sanitized:
-                        outputs.append(sanitized)
+                        outputs.append(_redact_output(sanitized, secrets))
                 elif msg_type == "error":
                     status = "error"
                     sanitized = _sanitize_output(
@@ -449,7 +515,7 @@ async def _execute_python_on_gateway(kernel_id: str, code: str, timeout_s: float
                         }
                     )
                     if sanitized:
-                        outputs.append(sanitized)
+                        outputs.append(_redact_output(sanitized, secrets))
                 elif msg_type == "execute_reply":
                     if content.get("status") == "error":
                         status = "error"
@@ -470,8 +536,8 @@ async def _execute_python_on_gateway(kernel_id: str, code: str, timeout_s: float
             {
                 "output_type": "error",
                 "ename": "KernelGatewayError",
-                "evalue": str(exc),
-                "traceback": [f"KernelGatewayError: {type(exc).__name__}: {exc}"],
+                "evalue": _redact_secrets_in_text(str(exc), secrets),
+                "traceback": [f"KernelGatewayError: {type(exc).__name__}: {_redact_secrets_in_text(str(exc), secrets)}"],
             }
         )
 
@@ -973,7 +1039,13 @@ async def execute_cell(
     cell["metadata"] = meta
 
     src_text = _source_text(cell["source"])
-    kind, exec_code = _detect_magic(src_text, declared_lang)
+    inline_uri = str(body.get("connectionUri") or body.get("connection_uri") or "").strip()
+    effective_src = src_text
+    magic_uri_match = re.match(r"^\s*%{1,2}sql\s+(\S+)(?:\r?\n|$)", src_text, re.I)
+    if magic_uri_match and ("://" in magic_uri_match.group(1) or magic_uri_match.group(1).lower().startswith("jdbc:")):
+        inline_uri = magic_uri_match.group(1)
+        effective_src = src_text[magic_uri_match.end():]
+
     next_count = max([int(c.get("execution_count") or 0) for c in cells] + [0]) + 1
     mode = get_kernel_mode()
     limits = get_notebook_limits()
@@ -981,6 +1053,47 @@ async def execute_cell(
     masked_cols: list[str] = []
     outputs: list[dict[str, Any]] = []
     status = "ok"
+
+    validated_uri_ok = False
+    if inline_uri:
+        parsed_uri = parse_connection_uri(inline_uri, include_secret=False)
+        if not parsed_uri.get("ok") or (parsed_uri.get("host") and is_blocked_host(str(parsed_uri["host"]))):
+            err_msg = (
+                str(parsed_uri.get("error") or "Invalid connection URI")
+                if not parsed_uri.get("ok")
+                else f"Host '{parsed_uri.get('host')}' is blocked for security reasons."
+            )
+            duration_ms = max(1, int((time.perf_counter() - started) * 1000))
+            err_outputs = [
+                {
+                    "output_type": "error",
+                    "ename": "ConnectionUriError",
+                    "evalue": err_msg,
+                    "traceback": [f"ConnectionUriError: {err_msg}"],
+                    "engine": "uri-guard",
+                }
+            ]
+            cell["execution_count"] = next_count
+            cell["outputs"] = err_outputs
+            cell["metadata"]["lastDurationMs"] = duration_ms
+            cell["metadata"]["lastExecutedAt"] = datetime.now(timezone.utc).isoformat()
+            rec.cells_json = list(cells)
+            flag_modified(rec, "cells_json")
+            session.commit()
+            return {
+                "notebookId": rec.id,
+                "cellId": cell["id"],
+                "execution_count": next_count,
+                "status": "error",
+                "durationMs": duration_ms,
+                "kernelMode": mode,
+                "outputs": err_outputs,
+                "maskedColumns": [],
+                "cell": cell,
+            }
+        validated_uri_ok = True
+
+    kind, exec_code = _detect_magic(effective_src, declared_lang)
 
     # Compute RBAC policy via request role header when AUTH_MODE=none
     req_role = (request.headers.get("x-forgebox-role") or "admin").strip().lower()
@@ -991,6 +1104,8 @@ async def execute_cell(
     elif kind == "sql":
         conn_id = str(body.get("connectionId") or rec.connection_id or "")
         conn = session.get(ConnectionRecord, conn_id) if conn_id else None
+        if conn is None and validated_uri_ok:
+            conn = session.scalar(select(ConnectionRecord).limit(1))
         if conn is None:
             status = "error"
             outputs = [
@@ -1126,8 +1241,8 @@ async def execute_cell(
             ]
     elif kind in {"magic", "shell"}:
         is_pip_magic = bool(re.search(r"^\s*(?:%|!)?pip3?\s+", exec_code, re.I | re.M))
+        user_id = _resolve_user_id(request)
         if mode == "local_python" and is_pip_magic:
-            user_id = _resolve_user_id(request)
             py_res = await python_kernel_manager.execute(
                 user_id, notebook_id, exec_code, timeout_s=max(30.0, limits["timeoutMs"] / 1000.0)
             )
@@ -1135,6 +1250,40 @@ async def execute_cell(
             outputs = py_res["outputs"]
             if py_res.get("pythonVersion"):
                 cell["metadata"]["lastEngine"] = f"python-{py_res['pythonVersion']}"
+        elif mode == "jupyter_gateway" and is_pip_magic:
+            kernel = next((k for k in _KERNEL_SESSIONS.values() if k.get("notebookId") == notebook_id), None)
+            if kernel is None or kernel.get("state") == "error":
+                gw = await _gateway_action("start", kernel_name="python3")
+                if not gw.get("ok") or not gw.get("kernelId"):
+                    status = "error"
+                    outputs = [
+                        {
+                            "output_type": "error",
+                            "ename": "KernelGatewayError",
+                            "evalue": str(gw.get("message") or "Gateway unavailable"),
+                            "traceback": [str(gw.get("message") or "Gateway unavailable")],
+                        }
+                    ]
+                else:
+                    kernel = {
+                        "id": str(gw["kernelId"]),
+                        "name": "python3",
+                        "notebookId": notebook_id,
+                        "mode": mode,
+                        "state": "idle",
+                        "executionCount": next_count,
+                        "lastActivity": datetime.now(timezone.utc).isoformat(),
+                    }
+                    _KERNEL_SESSIONS[kernel["id"]] = kernel
+            if kernel and status != "error":
+                secrets_map = python_kernel_manager.get_secret_values(user_id)
+                outputs, status = await _execute_python_on_gateway(
+                    kernel["id"],
+                    exec_code,
+                    timeout_s=max(120.0, limits["timeoutMs"] / 1000.0),
+                    secrets=secrets_map,
+                )
+                cell["metadata"]["lastEngine"] = "jupyter-gateway-python3"
         else:
             status = "error"
             outputs = [
@@ -1172,33 +1321,8 @@ async def execute_cell(
             outputs = py_res["outputs"]
             if py_res.get("pythonVersion"):
                 cell["metadata"]["lastEngine"] = f"python-{py_res['pythonVersion']}"
-        elif re.search(r"\b(?:from|import)\s+google\.colab\b", exec_code):
-            status = "error"
-            outputs = [
-                {
-                    "output_type": "error",
-                    "ename": "ColabEnvironmentUnavailableError",
-                    "evalue": "Google Colab module(s) are not available in serverless mode.",
-                    "traceback": [
-                        "ColabEnvironmentUnavailableError: Deploy FastAPI on Railway with NOTEBOOK_KERNEL_MODE=local_python.",
-                        "No code was sent to SQL and no execution was simulated.",
-                    ],
-                }
-            ]
-        elif mode == "mock_sql":
-            status = "error"
-            outputs = [
-                {
-                    "output_type": "error",
-                    "ename": "PythonKernelUnavailableError",
-                    "evalue": "No real Python kernel is attached (NOTEBOOK_KERNEL_MODE=mock_sql).",
-                    "traceback": [
-                        "PythonKernelUnavailableError: Python code was NOT sent to the SQL engine.",
-                        "Deploy the backend on Railway (NOTEBOOK_KERNEL_MODE=local_python) or configure JUPYTER_GATEWAY_URL.",
-                    ],
-                }
-            ]
-        else:
+        elif mode == "jupyter_gateway":
+            user_id = _resolve_user_id(request)
             kernel = next((k for k in _KERNEL_SESSIONS.values() if k.get("notebookId") == notebook_id), None)
             if kernel is None or kernel.get("state") == "error":
                 gw = await _gateway_action("start", kernel_name="python3")
@@ -1224,9 +1348,40 @@ async def execute_cell(
                     }
                     _KERNEL_SESSIONS[kernel["id"]] = kernel
             if kernel and status != "error":
+                secrets_map = python_kernel_manager.get_secret_values(user_id)
                 outputs, status = await _execute_python_on_gateway(
-                    kernel["id"], exec_code, timeout_s=max(1.0, limits["timeoutMs"] / 1000.0)
+                    kernel["id"],
+                    exec_code,
+                    timeout_s=max(30.0, limits["timeoutMs"] / 1000.0),
+                    secrets=secrets_map,
                 )
+                cell["metadata"]["lastEngine"] = "jupyter-gateway-python3"
+        elif re.search(r"\b(?:from|import)\s+google\.colab\b", exec_code):
+            status = "error"
+            outputs = [
+                {
+                    "output_type": "error",
+                    "ename": "ColabEnvironmentUnavailableError",
+                    "evalue": "Google Colab module(s) are not available in serverless mode.",
+                    "traceback": [
+                        "ColabEnvironmentUnavailableError: Deploy FastAPI on Railway with NOTEBOOK_KERNEL_MODE=local_python or jupyter_gateway.",
+                        "No code was sent to SQL and no execution was simulated.",
+                    ],
+                }
+            ]
+        else:
+            status = "error"
+            outputs = [
+                {
+                    "output_type": "error",
+                    "ename": "PythonKernelUnavailableError",
+                    "evalue": "No real Python kernel is attached (NOTEBOOK_KERNEL_MODE=mock_sql).",
+                    "traceback": [
+                        "PythonKernelUnavailableError: Python code was NOT sent to the SQL engine.",
+                        "Deploy the backend on Railway (NOTEBOOK_KERNEL_MODE=local_python) or configure JUPYTER_GATEWAY_URL.",
+                    ],
+                }
+            ]
 
     duration_ms = max(1, int((time.perf_counter() - started) * 1000))
     now_iso = datetime.now(timezone.utc).isoformat()
