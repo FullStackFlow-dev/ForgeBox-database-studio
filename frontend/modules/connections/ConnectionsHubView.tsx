@@ -10,16 +10,17 @@ import {
   Trash2,
   Unplug,
 } from 'lucide-react';
-import type { ConnectionConfig, DriverInfo } from '../../shared/types';
+import type { ConnectionConfig, DriverInfo, StorageMode } from '../../shared/types';
 import { CONNECTOR_REGISTRY, resolveConnectorForDriver } from '../../shared/connectorRegistry';
 import { ConnectorLogo } from './ConnectorLogo';
-import { api } from '../../services/api/client';
+import { api, isPersistenceUnavailableError } from '../../services/api/client';
 import { useI18n } from '../../shared/i18n';
 
 interface ConnectionsHubViewProps {
   connections: ConnectionConfig[];
   drivers: DriverInfo[];
   darkMode: boolean;
+  storageMode?: StorageMode | null;
   onNewConnection: (driverId?: string) => void;
   onOpenSql: (connectionId: string) => void;
   onToggleConnection: (id: string) => Promise<void>;
@@ -77,8 +78,20 @@ export const ConnectionsHubView: React.FC<ConnectionsHubViewProps> = ({
   }, [catalogCat, search]);
 
   async function handleToggleFavorite(conn: ConnectionConfig) {
-    await api.updateConnection(conn.id, { favorite: !conn.favorite });
-    await onRefreshConnections();
+    setTestBanner(null);
+    try {
+      await api.updateConnection(conn.id, { favorite: !conn.favorite });
+      await onRefreshConnections();
+    } catch (err) {
+      setTestBanner({
+        ok: false,
+        text: isPersistenceUnavailableError(err)
+          ? t('storage.write_blocked')
+          : err instanceof Error
+            ? err.message
+            : 'Update failed',
+      });
+    }
   }
 
   async function handleQuickTest(conn: ConnectionConfig) {

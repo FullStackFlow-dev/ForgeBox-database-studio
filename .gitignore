@@ -22,6 +22,7 @@ hs_err_pid*
 # web
 dist/
 .forgebox_py_env/
+.data/
 
 ## IDEA configs
 

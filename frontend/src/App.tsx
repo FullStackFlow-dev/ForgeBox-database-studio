@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   BookOpen,
   BookOpenText,
   Boxes,
@@ -34,12 +35,14 @@ import type {
   DriverInfo,
   SavedScript,
   ServerConfiguration,
+  StorageMode,
   UserProfile,
 } from '../shared/types';
 import { useI18n } from '../shared/i18n';
 import {
   api,
   getStoredRolePreview,
+  isPersistenceUnavailableError,
   setStoredRolePreview,
   setStoredSessionToken,
 } from '../services/api/client';
@@ -119,6 +122,9 @@ export function App() {
   const [showConnectionModal, setShowConnectionModal] = useState(false);
   const [preselectedDriverId, setPreselectedDriverId] = useState<string | undefined>(undefined);
   const [refreshSignal, setRefreshSignal] = useState(0);
+  const [storageMode, setStorageMode] = useState<StorageMode | null>(null);
+  const [ephemeralBannerDismissed, setEphemeralBannerDismissed] = useState(false);
+  const [writeError, setWriteError] = useState<string | null>(null);
 
   // Resizable & Collapsible Sidebars
   const [railWidth, setRailWidth] = useState<number>(() => {
@@ -214,12 +220,15 @@ export function App() {
   }
 
   const loadWorkspace = useCallback(async () => {
-    const [cfgRes, connRes, scrRes, authRes] = await Promise.all([
+    const [healthRes, cfgRes, connRes, scrRes, authRes] = await Promise.all([
+      api.getHealth().catch(() => null),
       api.getServerConfig(),
       api.getConnections(),
       api.getScripts(),
       api.getAuthSession().catch(() => null),
     ]);
+    const resolvedStorage = healthRes?.storage_mode ?? cfgRes.storage_mode ?? null;
+    setStorageMode(resolvedStorage);
     setServerConfig(cfgRes.serverConfig);
     setActiveUser(authRes?.activeUser || cfgRes.activeUser);
     if (authRes) {
@@ -331,27 +340,56 @@ export function App() {
     setRefreshSignal((s) => s + 1);
   }
 
+  function reportWriteError(err: unknown) {
+    if (isPersistenceUnavailableError(err)) {
+      setWriteError(t('storage.write_blocked'));
+    } else {
+      setWriteError(err instanceof Error ? err.message : 'Operation failed');
+    }
+  }
+
   async function handleToggleConnection(id: string) {
-    await api.toggleConnection(id);
-    await refreshConnections();
+    setWriteError(null);
+    try {
+      await api.toggleConnection(id);
+      await refreshConnections();
+    } catch (err) {
+      reportWriteError(err);
+    }
   }
 
   async function handleDeleteConnection(id: string) {
-    await api.deleteConnection(id);
-    await refreshConnections();
-    setTabs((prev) => prev.filter((t) => t.connectionId !== id));
+    setWriteError(null);
+    try {
+      await api.deleteConnection(id);
+      await refreshConnections();
+      setTabs((prev) => prev.filter((t) => t.connectionId !== id));
+    } catch (err) {
+      reportWriteError(err);
+    }
   }
 
   async function handleSaveScript(name: string, connectionId: string, content: string) {
-    await api.saveScript({ name, connectionId, content });
-    const res = await api.getScripts();
-    setScripts(res.scripts);
+    setWriteError(null);
+    try {
+      await api.saveScript({ name, connectionId, content });
+      const res = await api.getScripts();
+      setScripts(res.scripts);
+    } catch (err) {
+      reportWriteError(err);
+      throw err;
+    }
   }
 
   async function handleDeleteScript(id: string) {
-    await api.deleteScript(id);
-    const res = await api.getScripts();
-    setScripts(res.scripts);
+    setWriteError(null);
+    try {
+      await api.deleteScript(id);
+      const res = await api.getScripts();
+      setScripts(res.scripts);
+    } catch (err) {
+      reportWriteError(err);
+    }
   }
 
   const isAdmin = Boolean(activeUser?.teams.includes('admin'));
@@ -465,7 +503,20 @@ export function App() {
           })}
         </nav>
 
-        <div className="shrink-0">
+        <div className="shrink-0 flex items-center gap-2.5">
+          {storageMode === 'sqlite_local' && (
+            <span
+              title={t('storage.sqlite_local_tooltip')}
+              className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md border text-[11px] font-medium whitespace-nowrap ${
+                darkMode
+                  ? 'bg-teal-950/40 border-teal-800/60 text-teal-300'
+                  : 'bg-teal-50 border-teal-200 text-teal-800'
+              }`}
+            >
+              <Database className="w-3 h-3 shrink-0" />
+              {t('storage.sqlite_local_badge')}
+            </span>
+          )}
           <button
             onClick={() => openNewConnectionModal()}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
@@ -475,6 +526,55 @@ export function App() {
           </button>
         </div>
       </header>
+
+      {/* Non-blocking ephemeral storage notice */}
+      {storageMode === 'ephemeral' && !ephemeralBannerDismissed && (
+        <div
+          role="status"
+          className={`shrink-0 px-4 py-1.5 border-b flex items-center justify-between gap-3 text-[11px] ${
+            darkMode
+              ? 'bg-amber-950/35 border-amber-800/50 text-amber-200'
+              : 'bg-amber-50 border-amber-200 text-amber-900'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-500" />
+            <span className="truncate">{t('storage.ephemeral_warning')}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setEphemeralBannerDismissed(true)}
+            title={t('storage.dismiss')}
+            className="p-0.5 rounded hover:bg-amber-500/15 shrink-0 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Blocking write-attempt error banner (only shown after a failed POST/PATCH/DELETE) */}
+      {writeError && (
+        <div
+          role="alert"
+          className={`shrink-0 px-4 py-2 border-b flex items-center justify-between gap-3 text-xs ${
+            darkMode
+              ? 'bg-rose-950/60 border-rose-800 text-rose-200'
+              : 'bg-rose-50 border-rose-200 text-rose-800'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-500" />
+            <span className="truncate">{writeError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setWriteError(null)}
+            className="text-[11px] underline shrink-0 cursor-pointer"
+          >
+            OK
+          </button>
+        </div>
+      )}
 
       {/* Main Studio Shell */}
       <div className="flex-1 flex min-h-0">
@@ -748,7 +848,7 @@ export function App() {
               <main className="flex-1 flex flex-col min-w-0 min-h-0">
                 {/* Open Tabs Strip */}
                 <div
-                  className={`flex items-center gap-0.5 px-2 pt-1.5 border-b overflow-x-auto cb-scrollbar ${borderCls} ${
+                  className={`flex items-center gap-0.5 px-2 pt-1 border-b overflow-x-auto cb-scrollbar shrink-0 ${borderCls} ${
                     darkMode ? 'bg-slate-900/70' : 'bg-slate-100'
                   }`}
                 >
@@ -758,11 +858,11 @@ export function App() {
                       <div
                         key={tab.id}
                         onClick={() => setActiveTabId(tab.id)}
-                        className={`group flex items-center gap-1.5 px-3 py-1.5 rounded-t-md border-t border-x text-xs cursor-pointer shrink-0 max-w-48 ${
+                        className={`group flex items-center gap-1.5 px-2.5 py-1 rounded-t-md border-t border-x text-xs cursor-pointer shrink-0 max-w-48 ${
                           active
                             ? darkMode
-                              ? 'bg-slate-950 border-slate-700 text-sky-400 font-semibold -mb-px pb-2'
-                              : 'bg-white border-slate-200 text-sky-700 font-semibold -mb-px pb-2'
+                              ? 'bg-slate-950 border-slate-700 text-sky-400 font-semibold -mb-px pb-1.5'
+                              : 'bg-white border-slate-200 text-sky-700 font-semibold -mb-px pb-1.5'
                             : darkMode
                               ? 'bg-slate-900/40 border-transparent text-slate-400 hover:text-slate-200'
                               : 'bg-slate-200/60 border-transparent text-slate-600 hover:text-slate-900'
@@ -785,7 +885,7 @@ export function App() {
                   })}
                   <button
                     onClick={() => openSqlTab(connections[0]?.id)}
-                    className="p-1.5 ml-1 rounded hover:bg-slate-500/15 text-slate-500 cursor-pointer"
+                    className="p-1 ml-1 rounded hover:bg-slate-500/15 text-slate-500 cursor-pointer shrink-0"
                     title={t('ws.new_tab_tooltip')}
                   >
                     <Plus className="w-3.5 h-3.5" />
@@ -853,7 +953,11 @@ export function App() {
 
           {activeModule === 'notebooks' && (
             <main className="flex-1 min-w-0 min-h-0">
-              <NotebooksView connections={connections} darkMode={darkMode} />
+              <NotebooksView
+                connections={connections}
+                darkMode={darkMode}
+                storageMode={storageMode}
+              />
             </main>
           )}
 
@@ -863,6 +967,7 @@ export function App() {
                 connections={connections}
                 drivers={drivers}
                 darkMode={darkMode}
+                storageMode={storageMode}
                 onNewConnection={(driverId) => openNewConnectionModal(driverId)}
                 onOpenSql={(cid) => openSqlTab(cid)}
                 onToggleConnection={handleToggleConnection}
@@ -981,6 +1086,7 @@ export function App() {
         <ConnectionModal
           drivers={drivers}
           darkMode={darkMode}
+          storageMode={storageMode}
           initialDriverId={preselectedDriverId}
           onClose={() => {
             setShowConnectionModal(false);

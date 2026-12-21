@@ -10,6 +10,15 @@ import {
 } from './backend/connectors/oracleConnector.ts';
 import { testConnectionUriInput } from './backend/connectors/uriConnectionTester.ts';
 import { decryptSecret, encryptSecret } from './backend/core/secretVault.ts';
+import {
+  hydrateStoreFromDevSqlite,
+  initDevSqlite,
+  persistDevConnection,
+  persistDevScript,
+  removeDevConnection,
+  removeDevScript,
+  resolveStorageStatus,
+} from './backend/core/devSqlite.ts';
 import { isBlockedHost, parseConnectionUri, redactUri } from './frontend/shared/connectionUriParser.ts';
 import { pushDatasetToMirah, type StoredMirahTarget } from './backend/connectors/mirahConnector.ts';
 import {
@@ -44,7 +53,7 @@ import type {
   UserProfile,
 } from './frontend/shared/types.ts';
 
-const PORT = Number(process.env.PORT || process.env.APP_PORT || 3000);
+const PORT = Number(process.env.PORT || process.env.APP_PORT || 8080);
 const isProduction = process.env.NODE_ENV === 'production';
 
 function getAuthMode(): AuthMode {
@@ -212,23 +221,40 @@ function getTablesForConnection(connectionId: string): Map<string, TableData> | 
 }
 
 async function startServer() {
+  const storageInit = await initDevSqlite();
+  if (storageInit.storage_mode === 'sqlite_local') {
+    hydrateStoreFromDevSqlite(store);
+  }
+
   const app = express();
   app.use(express.json({ limit: '50mb' }));
 
   // Health & Server Config
   app.get('/health', (_req, res) => {
-    res.json({ status: 'ok', service: 'forgebox-studio', version: store.serverConfig.version });
+    res.json({
+      status: 'ok',
+      service: 'forgebox-studio',
+      version: store.serverConfig.version,
+      ...resolveStorageStatus(),
+    });
   });
 
   app.get('/api/health', (_req, res) => {
-    res.json({ status: 'ok', service: 'forgebox-studio', version: store.serverConfig.version });
+    res.json({
+      status: 'ok',
+      service: 'forgebox-studio',
+      version: store.serverConfig.version,
+      ...resolveStorageStatus(),
+    });
   });
 
   app.get('/api/server/config', (req, res) => {
+    const storage = resolveStorageStatus();
     res.json({
       serverConfig: { ...store.serverConfig, authMode: getAuthMode() },
       activeUser: getSessionUser(req),
       drivers: DRIVERS,
+      ...storage,
     });
   });
 
@@ -494,6 +520,11 @@ async function startServer() {
     if (rawUri && parsedUri) {
       store.encryptedConnectionStrings.set(id, encryptSecret(rawUri));
     }
+    persistDevConnection(
+      conn,
+      store.encryptedPasswords.get(id),
+      store.encryptedConnectionStrings.get(id),
+    );
     if (!isOracleThin) {
       getTablesForConnection(id);
     }
@@ -569,6 +600,11 @@ async function startServer() {
     if (typeof patch.profile === 'string') conn.profile = patch.profile;
     if (typeof patch.sslMode === 'string') conn.sslMode = patch.sslMode;
     if (typeof patch.tlsEnabled === 'boolean') conn.tlsEnabled = patch.tlsEnabled;
+    persistDevConnection(
+      conn,
+      store.encryptedPasswords.get(conn.id),
+      store.encryptedConnectionStrings.get(conn.id),
+    );
     res.json({ connection: sanitizeConnectionResponse(conn) });
   });
 
@@ -628,6 +664,11 @@ async function startServer() {
       return;
     }
     conn.connected = !conn.connected;
+    persistDevConnection(
+      conn,
+      store.encryptedPasswords.get(conn.id),
+      store.encryptedConnectionStrings.get(conn.id),
+    );
     store.recordAudit({
       actor: getSessionUser(req).userId,
       category: 'CONNECTION',
@@ -649,6 +690,7 @@ async function startServer() {
     store.encryptedPasswords.delete(req.params.id);
     store.encryptedConnectionStrings.delete(req.params.id);
     store.connectionTables.delete(req.params.id);
+    removeDevConnection(req.params.id);
     store.recordAudit({
       actor: getSessionUser(req).userId,
       category: 'CONNECTION',
@@ -1044,11 +1086,13 @@ async function startServer() {
       updatedAt: new Date().toISOString(),
     };
     store.scripts.set(saved.id, saved);
+    persistDevScript(saved);
     res.json({ script: saved });
   });
 
   app.delete('/api/scripts/:id', (req, res) => {
     store.scripts.delete(req.params.id);
+    removeDevScript(req.params.id);
     res.json({ deleted: true });
   });
 
@@ -1822,7 +1866,9 @@ async function startServer() {
   }
 
   httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`ForgeBox Enterprise server listening on http://0.0.0.0:${PORT}`);
+    console.log(
+      `ForgeBox Enterprise server listening on http://0.0.0.0:${PORT} (storage_mode=${storageInit.storage_mode})`,
+    );
   });
 }
 

@@ -118,6 +118,21 @@ export interface ConnectionTestResponse {
   mode?: string;
 }
 
+export type StorageMode = 'persistent' | 'sqlite_local' | 'ephemeral';
+
+export interface ApiHealthResponse {
+  status: string;
+  service?: string;
+  version?: string;
+  storage_mode?: StorageMode;
+  postgres?: string;
+  sqlite?: string;
+  sqlite_path?: string;
+  migrations_version?: string | null;
+  serverless?: boolean;
+  environment?: string;
+}
+
 export type WarehouseSize = 'XS' | 'S' | 'M' | 'L' | 'XL';
 
 export interface ComputeWarehouse {

@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import desc, select, text
 from sqlalchemy.orm import Session
 
-from app.database import check_postgres_health, get_db, get_engine, is_serverless_runtime
+from app.database import check_postgres_health, get_db, get_engine, get_storage_mode, is_serverless_runtime
 from app.models import (
     AuditLogRecord,
     ComputeWarehouseRecord,
@@ -176,7 +176,7 @@ def _require_db(db: Session | None) -> Session:
     if db is None:
         raise HTTPException(
             status_code=503,
-            detail="DATABASE_URL is not configured. Attach a PostgreSQL connection string for persistent storage.",
+            detail="storage_mode=ephemeral: DATABASE_URL is not configured. Configure DATABASE_URL to enable persistent writes.",
         )
     return db
 
@@ -291,12 +291,14 @@ def _detect_antipatterns_local(sql_text: str) -> str:
 @app.get("/api/v1/health")
 def health_check() -> dict[str, Any]:
     pg_status = check_postgres_health()
+    storage_mode = get_storage_mode(pg_status)
     return {
         "status": "ok",
         "service": "forgebox-enterprise-api",
         "version": "26.3.0",
         "environment": os.getenv("APP_ENV", os.getenv("VERCEL_ENV", "production")),
         "serverless": is_serverless_runtime(),
+        "storage_mode": storage_mode,
         **pg_status,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
@@ -325,10 +327,13 @@ def get_server_config(request: Request, db: Session | None = Depends(get_db)) ->
     row = db.get(ServerSettingsRecord, "default") if db is not None else None
     cfg = _serialize_server_config(row)
     cfg["authMode"] = _get_auth_mode()
+    pg_status = check_postgres_health()
     return {
         "serverConfig": cfg,
         "activeUser": _get_session_user(request, db),
         "drivers": DRIVERS,
+        "storage_mode": get_storage_mode(pg_status),
+        **pg_status,
     }
 
 
@@ -690,14 +695,24 @@ async def test_connection(request: Request, db: Session | None = Depends(get_db)
     driver_id = str(body.get("driverId") or "")
     host = str(body.get("host") or "")
 
-    if body.get("connectionId") and db is not None:
-        saved = db.get(ConnectionRecord, str(body["connectionId"]))
-        if saved is None:
-            return JSONResponse(status_code=404, content={"ok": False, "latencyMs": 0, "message": "Connection not found"})
-        if not raw_uri and saved.encrypted_connection_string:
-            raw_uri = decrypt_secret(saved.encrypted_connection_string)
-        driver_id = driver_id or saved.driver_id
-        host = host or saved.host
+    if body.get("connectionId"):
+        if db is None and not raw_uri and not driver_id:
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "ok": False,
+                    "latencyMs": 0,
+                    "message": "storage_mode=ephemeral: saved connections are unavailable without DATABASE_URL. Pass a connectionString or driver/host fields to test directly.",
+                },
+            )
+        if db is not None:
+            saved = db.get(ConnectionRecord, str(body["connectionId"]))
+            if saved is None:
+                return JSONResponse(status_code=404, content={"ok": False, "latencyMs": 0, "message": "Connection not found"})
+            if not raw_uri and saved.encrypted_connection_string:
+                raw_uri = decrypt_secret(saved.encrypted_connection_string)
+            driver_id = driver_id or saved.driver_id
+            host = host or saved.host
 
     if raw_uri:
         parsed = parse_connection_uri(raw_uri, include_secret=True)

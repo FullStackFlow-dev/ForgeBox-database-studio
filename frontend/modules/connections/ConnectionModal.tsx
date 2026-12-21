@@ -14,7 +14,7 @@ import {
   Star,
   X,
 } from 'lucide-react';
-import type { DriverCategory, DriverInfo } from '../../shared/types';
+import type { DriverCategory, DriverInfo, StorageMode } from '../../shared/types';
 import { resolveConnectorForDriver } from '../../shared/connectorRegistry';
 import {
   buildConnectionUriFromFields,
@@ -22,12 +22,13 @@ import {
   parseConnectionUri,
 } from '../../shared/connectionUriParser';
 import { ConnectorLogo } from './ConnectorLogo';
-import { api } from '../../services/api/client';
+import { api, isPersistenceUnavailableError } from '../../services/api/client';
 import { useI18n } from '../../shared/i18n';
 
 interface ConnectionModalProps {
   drivers: DriverInfo[];
   darkMode: boolean;
+  storageMode?: StorageMode | null;
   initialDriverId?: string;
   onClose: () => void;
   onCreated: () => Promise<void>;
@@ -46,6 +47,7 @@ const CATEGORIES: Array<{ id: 'ALL' | DriverCategory; labelKey: string }> = [
 export const ConnectionModal: React.FC<ConnectionModalProps> = ({
   drivers,
   darkMode,
+  storageMode,
   initialDriverId,
   onClose,
   onCreated,
@@ -292,7 +294,13 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
       await onCreated();
       onClose();
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'Creation failed');
+      setSubmitError(
+        isPersistenceUnavailableError(err)
+          ? t('storage.write_blocked')
+          : err instanceof Error
+            ? err.message
+            : 'Creation failed',
+      );
     } finally {
       setSaving(false);
     }
@@ -836,6 +844,19 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
                 <span>{t('conn.mark_favorite')}</span>
               </label>
             </div>
+            </div>
+          )}
+
+          {storageMode === 'ephemeral' && !submitError && (
+            <div
+              className={`flex items-center gap-2 p-2.5 rounded-lg border text-[11px] ${
+                darkMode
+                  ? 'bg-amber-950/30 border-amber-800/50 text-amber-200'
+                  : 'bg-amber-50 border-amber-200 text-amber-900'
+              }`}
+            >
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-500" />
+              <span>{t('storage.ephemeral_warning')}</span>
             </div>
           )}
 

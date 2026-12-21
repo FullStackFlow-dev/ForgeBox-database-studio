@@ -1,5 +1,6 @@
 import express from 'express';
 import { store } from '../core/store.ts';
+import { persistDevNotebook, removeDevNotebook } from '../core/devSqlite.ts';
 import {
   NOTEBOOK_MAX_CELLS,
   buildGatewayPythonUnavailableError,
@@ -400,6 +401,7 @@ export function createNotebooksRouter(deps: NotebooksRouterDeps): express.Router
       }
       const created = parseIpynbPayload(raw, title ? String(title) : undefined);
       store.notebooks.set(created.id, created);
+      persistDevNotebook(created);
       store.recordAudit({
         actor: deps.getSessionUser(req).userId,
         category: 'NOTEBOOK',
@@ -441,6 +443,7 @@ export function createNotebooksRouter(deps: NotebooksRouterDeps): express.Router
         metadata: metadata && typeof metadata === 'object' ? metadata : undefined,
       });
       store.notebooks.set(nb.id, nb);
+      persistDevNotebook(nb);
       store.recordAudit({
         actor: deps.getSessionUser(req).userId,
         category: 'NOTEBOOK',
@@ -490,6 +493,7 @@ export function createNotebooksRouter(deps: NotebooksRouterDeps): express.Router
         nb.cells = body.cells.map((c: unknown, idx: number) => normalizeCell(c, idx));
       }
       nb.updatedAt = new Date().toISOString();
+      persistDevNotebook(nb);
       res.json({ notebook: nb });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update notebook' });
@@ -506,6 +510,7 @@ export function createNotebooksRouter(deps: NotebooksRouterDeps): express.Router
       return;
     }
     store.notebooks.delete(req.params.id);
+    removeDevNotebook(req.params.id);
     store.recordAudit({
       actor: deps.getSessionUser(req).userId,
       category: 'NOTEBOOK',

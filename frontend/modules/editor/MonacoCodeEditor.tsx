@@ -387,7 +387,7 @@ export const MonacoCodeEditor = React.forwardRef<MonacoEditorHandle, MonacoCodeE
     }
 
     return (
-      <div className={`relative w-full h-full min-h-[72px] ${darkMode ? 'bg-[#1e1e1e]' : 'bg-white'}`}>
+      <div className={`relative flex-1 w-full h-full min-h-0 ${darkMode ? 'bg-[#1e1e1e]' : 'bg-white'}`}>
         {!value && placeholder && (
           <div className="pointer-events-none absolute top-2 left-14 right-4 z-10 font-mono text-xs text-slate-400/70 truncate">
             {placeholder}

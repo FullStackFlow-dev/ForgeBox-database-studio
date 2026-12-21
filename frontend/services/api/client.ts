@@ -1,10 +1,12 @@
 import type {
   AiTaskKind,
+  ApiHealthResponse,
   AuthSessionState,
   ColumnDefinition,
   ComputeWarehouse,
   ConnectionConfig,
   ConnectionTestResponse,
+  StorageMode,
   DataCatalogEntry,
   DataQualityReport,
   DataQualityRule,
@@ -73,6 +75,23 @@ export function setStoredRolePreview(role: string) {
 
 const API_BASE_URL = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
 
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
+export function isPersistenceUnavailableError(err: unknown): boolean {
+  if (err instanceof ApiError && err.status === 503) return true;
+  if (err instanceof Error) {
+    return /DATABASE_URL|POSTGRES_URL|storage_mode=ephemeral/i.test(err.message);
+  }
+  return false;
+}
+
 async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
   const token = getStoredSessionToken();
   const previewRole = getStoredRolePreview();
@@ -87,7 +106,10 @@ async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
   const res = await fetch(targetUrl, { ...options, headers });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || data.detail || data.message || `Request failed (${res.status})`);
+    throw new ApiError(
+      data.error || data.detail || data.message || `Request failed (${res.status})`,
+      res.status,
+    );
   }
   return data as T;
 }
@@ -107,10 +129,16 @@ export interface NavigatorSchema {
 }
 
 export const api = {
+  getHealth: () => apiFetch<ApiHealthResponse>('/api/health'),
+
   getServerConfig: () =>
-    apiFetch<{ serverConfig: ServerConfiguration; activeUser: UserProfile; drivers: DriverInfo[] }>(
-      '/api/server/config',
-    ),
+    apiFetch<{
+      serverConfig: ServerConfiguration;
+      activeUser: UserProfile;
+      drivers: DriverInfo[];
+      storage_mode?: StorageMode;
+      postgres?: string;
+    }>('/api/server/config'),
 
   updateServerConfig: (patch: Partial<ServerConfiguration>) =>
     apiFetch<{ serverConfig: ServerConfiguration }>('/api/server/config', {

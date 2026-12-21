@@ -1,8 +1,8 @@
 # ==============================================================================
-# ForgeBox Enterprise Platform - Multi-Stage Production Dockerfile (Bun + Node)
-# Uses bun.lock with `bun install --frozen-lockfile` (no artificial package-lock.json).
-# Stage 1 (builder): installs dependencies via Bun, type-checks & builds frontend
-# Stage 2 (runtime): hardened non-root image bound to dynamic Railway $PORT
+# ForgeBox Database Studio - Portable Multi-Stage Dockerfile (Cloud Run & VPS)
+# Single lightweight service tuned for Google Cloud Run Free Tier (PORT=8080)
+# and portable to Docker Compose on any VPS.
+# Zero hardcoded secrets: inject CONNECTION_SECRET_KEY / DATABASE_URL at runtime.
 # ==============================================================================
 
 FROM oven/bun:1-alpine AS bun-bin
@@ -23,7 +23,7 @@ COPY backend ./backend
 RUN bun run lint && bun run build
 
 # ------------------------------------------------------------------------------
-# Runtime Stage (Hardened, Minimal, Non-Root)
+# Runtime Stage (Hardened, Minimal, Non-Root, No Jupyter Gateway by default)
 # ------------------------------------------------------------------------------
 FROM node:22-alpine AS runtime
 
@@ -31,8 +31,9 @@ COPY --from=bun-bin /usr/local/bin/bun /usr/local/bin/bun
 
 ENV NODE_ENV=production \
     APP_ENV=production \
-    APP_PORT=3000 \
-    PORT=3000
+    APP_PORT=8080 \
+    PORT=8080 \
+    NOTEBOOK_KERNEL_MODE=mock_sql
 
 WORKDIR /app
 
@@ -52,9 +53,9 @@ RUN chown -R forgebox:forgebox /app && \
 
 USER forgebox
 
-EXPOSE 3000
+EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-  CMD sh -c 'wget --no-verbose --tries=1 --spider "http://127.0.0.1:${PORT:-3000}/api/health" || exit 1'
+  CMD sh -c 'wget --no-verbose --tries=1 --spider "http://127.0.0.1:${PORT:-8080}/api/health" || exit 1'
 
 CMD ["sh", "-c", "exec bun run start"]

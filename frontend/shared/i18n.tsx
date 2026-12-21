@@ -214,6 +214,14 @@ const TRANSLATIONS: Record<UiLanguage, Record<string, string>> = {
     'conn.uri_quick': 'URI rapide',
     'conn.uri_quick_placeholder': 'Coller une URI validée (non enregistrée)...',
     'conn.uri_clear': 'Effacer',
+    'storage.ephemeral_warning':
+      'Mode sans persistance : les connexions/notebooks ne survivront pas au redémarrage. Configurez DATABASE_URL pour activer l’enregistrement durable.',
+    'storage.write_blocked':
+      'Enregistrement impossible : aucune base de persistance (DATABASE_URL) n’est configurée. Le test de connexion ponctuel reste disponible.',
+    'storage.dismiss': 'Masquer',
+    'storage.sqlite_local_badge': 'SQLite local (dev)',
+    'storage.sqlite_local_tooltip':
+      'Persistance locale de développement (.data/forgebox-dev.sqlite). Configurez DATABASE_URL en production.',
 
     // Monitoring
     'mon.title': 'Monitoring & Observabilité',
@@ -642,6 +650,14 @@ const TRANSLATIONS: Record<UiLanguage, Record<string, string>> = {
     'conn.uri_quick': 'Quick URI',
     'conn.uri_quick_placeholder': 'Paste a validated URI (not persisted)...',
     'conn.uri_clear': 'Clear',
+    'storage.ephemeral_warning':
+      'Ephemeral mode: connections/notebooks will not survive a restart. Configure DATABASE_URL to enable durable storage.',
+    'storage.write_blocked':
+      'Save failed: no persistence database (DATABASE_URL) is configured. One-off connection testing remains available.',
+    'storage.dismiss': 'Dismiss',
+    'storage.sqlite_local_badge': 'Local SQLite (dev)',
+    'storage.sqlite_local_tooltip':
+      'Local development persistence (.data/forgebox-dev.sqlite). Configure DATABASE_URL for production.',
 
     // Monitoring
     'mon.title': 'Monitoring & Observability',

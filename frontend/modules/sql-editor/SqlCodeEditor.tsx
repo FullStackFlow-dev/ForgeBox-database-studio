@@ -36,18 +36,20 @@ export const SqlCodeEditor = React.forwardRef<MonacoEditorHandle, SqlCodeEditorP
     ref,
   ) => {
     return (
-      <MonacoCodeEditor
-        ref={ref}
-        value={value}
-        onChange={onChange}
-        onExecute={(selectedOnly) => onExecute(selectedOnly)}
-        language={language}
-        schemas={schemas}
-        darkMode={darkMode}
-        minimap={minimap}
-        placeholder={placeholder}
-        onCursorChange={onCursorChange}
-      />
+      <div className="flex flex-col flex-1 h-full w-full min-h-0">
+        <MonacoCodeEditor
+          ref={ref}
+          value={value}
+          onChange={onChange}
+          onExecute={(selectedOnly) => onExecute(selectedOnly)}
+          language={language}
+          schemas={schemas}
+          darkMode={darkMode}
+          minimap={minimap}
+          placeholder={placeholder}
+          onCursorChange={onCursorChange}
+        />
+      </div>
     );
   },
 );

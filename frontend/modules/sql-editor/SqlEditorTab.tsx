@@ -3,7 +3,10 @@ import {
   Activity,
   AlertCircle,
   AlertTriangle,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Cpu,
   Database,
   Eraser,
@@ -15,7 +18,10 @@ import {
   Link2,
   Lock,
   Map,
+  Maximize2,
   MessageSquareText,
+  Minimize2,
+  MoreHorizontal,
   Play,
   RotateCcw,
   Save,
@@ -177,13 +183,52 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
   const [schemas, setSchemas] = useState<NavigatorSchema[]>([]);
   const [editorPercent, setEditorPercent] = useState<number>(() => {
     const saved = Number(localStorage.getItem('cb_sql_editor_split_pct'));
-    return Number.isFinite(saved) && saved >= 15 && saved <= 85 ? saved : 38;
+    return Number.isFinite(saved) && saved >= 15 && saved <= 85 ? saved : 54;
   });
+  const [showToolsMenu, setShowToolsMenu] = useState(false);
+  const [showSnippets, setShowSnippets] = useState<boolean>(() => {
+    return localStorage.getItem('fb_sql_show_snippets') === '1';
+  });
+  const [focusMode, setFocusMode] = useState(false);
+  const [resultsCollapsed, setResultsCollapsed] = useState(false);
   const [isDraggingSplit, setIsDraggingSplit] = useState(false);
   const splitContainerRef = useRef<HTMLDivElement>(null);
+  const toolsMenuRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<MonacoEditorHandle | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const activeExecutionIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!showToolsMenu && !focusMode) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (showToolsMenu && toolsMenuRef.current && !toolsMenuRef.current.contains(e.target as Node)) {
+        setShowToolsMenu(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (showToolsMenu) {
+          setShowToolsMenu(false);
+        } else if (focusMode) {
+          setFocusMode(false);
+        }
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showToolsMenu, focusMode]);
+
+  const toggleSnippets = useCallback(() => {
+    setShowSnippets((prev) => {
+      const next = !prev;
+      localStorage.setItem('fb_sql_show_snippets', next ? '1' : '0');
+      return next;
+    });
+  }, []);
 
   const updateSplitFromClientY = useCallback((clientY: number) => {
     const container = splitContainerRef.current;
@@ -433,33 +478,55 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
 
   const borderCls = darkMode ? 'border-slate-700' : 'border-slate-200';
 
+  const menuItemCls = `w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-left text-xs transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+    darkMode ? 'hover:bg-slate-800 text-slate-200' : 'hover:bg-slate-100 text-slate-700'
+  }`;
+
+  const compactBtnCls = `inline-flex items-center justify-center gap-1 px-2 py-1 rounded border text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+    darkMode
+      ? 'border-slate-700 bg-slate-800/70 hover:bg-slate-800 text-slate-200'
+      : 'border-slate-300 bg-white hover:bg-slate-100 text-slate-700'
+  }`;
+
   return (
-    <div className="flex flex-col h-full min-h-0">
-      {/* SQL Editor Toolbar */}
+    <div
+      className={
+        focusMode
+          ? `fixed inset-0 z-40 flex flex-col h-screen w-screen min-h-0 ${
+              darkMode ? 'bg-slate-950 text-slate-100' : 'bg-white text-slate-900'
+            }`
+          : 'flex flex-col h-full min-h-0'
+      }
+    >
+      {/* Row 1: Single Compact SQL Editor Toolbar */}
       <div
-        className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b ${borderCls} ${
+        className={`flex items-center justify-between gap-1 px-2 py-1 min-h-9 border-b shrink-0 ${borderCls} ${
           darkMode ? 'bg-slate-900' : 'bg-slate-50'
         }`}
       >
-        <div className="flex flex-wrap items-center gap-1.5">
+        {/* Scrollable Left Primary Controls (keeps dropdown menu pinned outside overflow) */}
+        <div className="flex items-center gap-1 min-w-0 flex-1 overflow-x-auto cb-scrollbar flex-nowrap">
           <button
-            onClick={() => runQuery()}
+            onClick={() => {
+              setResultsCollapsed(false);
+              runQuery();
+            }}
             disabled={executing || (editorLanguage === 'sql' && !connectionId)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-semibold shadow-sm cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-semibold shadow-2xs cursor-pointer whitespace-nowrap shrink-0"
             title={t('sql.execute_tip')}
           >
-            <Play className="w-3.5 h-3.5 fill-current" />
-            {executing ? t('sql.running') : t('sql.execute')}
+            <Play className="w-3 h-3 fill-current" />
+            <span>{executing ? t('sql.running') : t('sql.execute')}</span>
           </button>
 
           {executing && (
             <button
               onClick={cancelActiveQuery}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
               title={lang === 'fr' ? 'Annuler la requête en cours' : 'Cancel running query'}
             >
               <Square className="w-3 h-3 fill-current" />
-              {t('sql.cancel')}
+              <span className="hidden sm:inline">{t('sql.cancel')}</span>
             </button>
           )}
 
@@ -468,7 +535,7 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
             aria-label="Langage de l’éditeur"
             value={editorLanguage}
             onChange={(e) => setEditorLanguage(e.target.value as EditorLanguage)}
-            className={`px-2 py-1.5 rounded border text-xs font-mono font-semibold outline-none cursor-pointer ${
+            className={`px-1.5 py-1 rounded border text-xs font-mono font-semibold outline-none cursor-pointer shrink-0 ${
               darkMode
                 ? 'bg-slate-800 border-slate-700 text-sky-300'
                 : 'bg-white border-slate-300 text-sky-800'
@@ -479,118 +546,21 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
             <option value="markdown">Markdown</option>
             <option value="json">JSON</option>
             <option value="shell">Shell</option>
-            <option value="magic">Jupyter Magic</option>
+            <option value="magic">Magic</option>
           </select>
 
           {editorLanguage === 'markdown' && (
-            <MarkdownViewToggle
-              mode={mdViewMode}
-              onChange={setMdViewMode}
-              darkMode={darkMode}
-            />
+            <div className="shrink-0">
+              <MarkdownViewToggle
+                mode={mdViewMode}
+                onChange={setMdViewMode}
+                darkMode={darkMode}
+              />
+            </div>
           )}
-
-          <button
-            onClick={runSelected}
-            disabled={executing || (editorLanguage === 'sql' && !connectionId)}
-            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded border text-xs font-medium cursor-pointer whitespace-nowrap ${
-              darkMode
-                ? 'border-slate-700 hover:bg-slate-800 text-slate-200'
-                : 'border-slate-300 bg-white hover:bg-slate-100 text-slate-700'
-            }`}
-            title={t('sql.selection_tip')}
-          >
-            {t('sql.selection')}
-          </button>
-
-          {editorLanguage === 'sql' && (
-            <>
-              <button
-                onClick={runParallel}
-                disabled={executing || !connectionId}
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded border text-xs font-medium cursor-pointer whitespace-nowrap ${
-                  darkMode
-                    ? 'border-slate-700 hover:bg-slate-800 text-slate-200'
-                    : 'border-slate-300 bg-white hover:bg-slate-100 text-slate-700'
-                }`}
-                title={t('sql.parallel_tip')}
-              >
-                <Zap className="w-3 h-3 text-amber-500" />
-                {t('sql.parallel')}
-              </button>
-
-              <button
-                onClick={runExplain}
-                disabled={!connectionId || !sql.trim()}
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded border text-xs font-medium cursor-pointer whitespace-nowrap ${
-                  darkMode
-                    ? 'border-slate-700 hover:bg-slate-800 text-slate-200'
-                    : 'border-slate-300 bg-white hover:bg-slate-100 text-slate-700'
-                }`}
-                title={t('sql.explain_tip')}
-              >
-                <Activity className="w-3 h-3 text-sky-500" />
-                {t('sql.explain')}
-              </button>
-            </>
-          )}
-
-          <button
-            onClick={() => {
-              if (editorLanguage === 'sql') {
-                setSql((prev) => formatSqlClient(prev));
-              } else {
-                editorRef.current?.formatDocument();
-              }
-            }}
-            disabled={!sql.trim()}
-            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded border text-xs font-medium cursor-pointer whitespace-nowrap ${
-              darkMode
-                ? 'border-slate-700 hover:bg-slate-800 text-slate-200'
-                : 'border-slate-300 bg-white hover:bg-slate-100 text-slate-700'
-            }`}
-            title={lang === 'fr' ? 'Formater le code' : 'Format code'}
-          >
-            <Wand2 className="w-3 h-3 text-indigo-500" />
-            {lang === 'fr' ? 'Formater' : 'Format'}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => editorRef.current?.openFind()}
-            className={`inline-flex items-center gap-1 px-2 py-1.5 rounded border text-xs cursor-pointer ${
-              darkMode
-                ? 'border-slate-700 hover:bg-slate-800 text-slate-300'
-                : 'border-slate-300 bg-white hover:bg-slate-100 text-slate-600'
-            }`}
-            title="Rechercher / Remplacer (Ctrl+F)"
-          >
-            <Search className="w-3.5 h-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setShowMinimap((prev) => {
-                const next = !prev;
-                localStorage.setItem('fb_editor_minimap', next ? '1' : '0');
-                return next;
-              });
-            }}
-            className={`inline-flex items-center gap-1 px-2 py-1.5 rounded border text-xs cursor-pointer ${
-              showMinimap
-                ? 'border-sky-500 bg-sky-500/15 text-sky-500'
-                : darkMode
-                  ? 'border-slate-700 hover:bg-slate-800 text-slate-300'
-                  : 'border-slate-300 bg-white hover:bg-slate-100 text-slate-600'
-            }`}
-            title="Afficher / masquer la minimap"
-          >
-            <Map className="w-3.5 h-3.5" />
-          </button>
 
           {/* Target Connection Selector */}
-          <div className="flex items-center gap-1.5 ml-1">
+          <div className="flex items-center gap-1 shrink-0 ml-0.5">
             {(() => {
               const activeConn = connections.find((c) => c.id === connectionId);
               return activeConn ? (
@@ -598,16 +568,17 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
                   driverId={activeConn.driverId}
                   nameHint={activeConn.name}
                   darkMode={darkMode}
-                  size={22}
+                  size={18}
                 />
               ) : (
-                <Database className="w-3.5 h-3.5 text-slate-400" />
+                <Database className="w-3.5 h-3.5 text-slate-400 shrink-0" />
               );
             })()}
             <select
+              aria-label={lang === 'fr' ? 'Connexion cible' : 'Target connection'}
               value={connectionId}
               onChange={(e) => setConnectionId(e.target.value)}
-              className={`px-2 py-1 rounded border text-xs outline-none ${
+              className={`max-w-36 sm:max-w-44 truncate px-1.5 py-1 rounded border text-xs outline-none cursor-pointer ${
                 darkMode
                   ? 'bg-slate-800 border-slate-700 text-slate-200'
                   : 'bg-white border-slate-300 text-slate-800'
@@ -623,75 +594,24 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
             <button
               type="button"
               onClick={() => setShowQuickUri((v) => !v)}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-xs font-medium cursor-pointer whitespace-nowrap ${
+              className={`inline-flex items-center gap-1 px-1.5 py-1 rounded border text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 ${
                 quickUri.trim() || showQuickUri
                   ? 'border-sky-500 bg-sky-500/15 text-sky-600 dark:text-sky-400'
                   : darkMode
-                    ? 'border-slate-700 hover:bg-slate-800 text-slate-300'
+                    ? 'border-slate-700 bg-slate-800/70 hover:bg-slate-800 text-slate-300'
                     : 'border-slate-300 bg-white hover:bg-slate-100 text-slate-600'
               }`}
               title={t('conn.uri_quick_placeholder')}
+              aria-label={t('conn.uri_quick')}
             >
               <Link2 className="w-3.5 h-3.5" />
-              <span className="hidden lg:inline">{t('conn.uri_quick')}</span>
             </button>
-
-            {showQuickUri && (
-              <div className="flex items-center gap-1">
-                <input
-                  type={revealQuickUri ? 'text' : 'password'}
-                  autoComplete="off"
-                  spellCheck={false}
-                  value={quickUri}
-                  onChange={(e) => setQuickUri(e.target.value)}
-                  placeholder={t('conn.uri_quick_placeholder')}
-                  className={`w-56 px-2 py-1 rounded border text-[11px] font-mono outline-none ${
-                    darkMode
-                      ? 'bg-slate-950 border-slate-700 text-slate-100 focus:border-sky-500'
-                      : 'bg-white border-slate-300 text-slate-900 focus:border-sky-600'
-                  }`}
-                />
-                <button
-                  type="button"
-                  onClick={() => setRevealQuickUri((v) => !v)}
-                  className="p-1 rounded hover:bg-slate-500/10 text-slate-500 cursor-pointer"
-                  title={revealQuickUri ? t('conn.uri_hide') : t('conn.uri_show')}
-                >
-                  {revealQuickUri ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
-                </button>
-                {quickUri && (
-                  <button
-                    type="button"
-                    onClick={() => setQuickUri('')}
-                    className="p-1 rounded hover:bg-rose-500/10 text-slate-400 hover:text-rose-500 cursor-pointer"
-                    title={t('conn.uri_clear')}
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                )}
-                {quickUri.trim() && (() => {
-                  const p = parseConnectionUri(quickUri.trim());
-                  return p.ok ? (
-                    <span className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
-                      {p.engineLabel}
-                    </span>
-                  ) : (
-                    <span
-                      className="text-[10px] font-medium text-rose-500 whitespace-nowrap max-w-36 truncate"
-                      title={p.error}
-                    >
-                      URI invalide
-                    </span>
-                  );
-                })()}
-              </div>
-            )}
           </div>
 
           {/* Snowflake-style Compute Warehouse Selector */}
           {warehouses.length > 0 && (
             <div
-              className="flex items-center gap-1.5"
+              className="flex items-center gap-1 shrink-0"
               title={
                 activeWarehouse
                   ? `Quota: ${activeWarehouse.maxRows} rows · Timeout ${activeWarehouse.statementTimeoutMs / 1000}s · Concurrency ${activeWarehouse.runningQueries}/${activeWarehouse.maxConcurrency}`
@@ -703,7 +623,7 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
                 aria-label="Compute Warehouse"
                 value={warehouseId}
                 onChange={(e) => setWarehouseId(e.target.value)}
-                className={`px-2 py-1 rounded border text-xs font-mono outline-none ${
+                className={`max-w-32 sm:max-w-44 truncate px-1.5 py-1 rounded border text-xs font-mono outline-none cursor-pointer ${
                   darkMode
                     ? 'bg-slate-800 border-slate-700 text-cyan-300'
                     : 'bg-white border-slate-300 text-sky-800'
@@ -711,46 +631,324 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
               >
                 {warehouses.map((w) => (
                   <option key={w.id} value={w.id}>
-                    {w.name} ({w.size} · max {w.maxRows})
+                    {w.name} ({w.size})
                   </option>
                 ))}
               </select>
             </div>
           )}
 
+          {/* Save Script */}
           <button
+            type="button"
             onClick={() => setSavingName('')}
-            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border text-xs cursor-pointer whitespace-nowrap ${
-              darkMode
-                ? 'border-slate-700 hover:bg-slate-800 text-slate-200'
-                : 'border-slate-300 hover:bg-white text-slate-700'
-            }`}
+            className={compactBtnCls}
+            title={t('sql.save')}
           >
-            <Save className="w-3.5 h-3.5" />
-            {t('sql.save')}
-          </button>
-
-          <button
-            onClick={() => setSql('')}
-            className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-xs cursor-pointer ${
-              darkMode
-                ? 'border-slate-700 hover:bg-slate-800 text-slate-300'
-                : 'border-slate-300 hover:bg-white text-slate-600'
-            }`}
-            title={t('sql.clear_tip')}
-          >
-            <Eraser className="w-3.5 h-3.5" />
+            <Save className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden md:inline">{t('sql.save')}</span>
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5 text-[11px]">
-          <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-          <span className="text-slate-400">{t('sql.snippets')}</span>
+        {/* Right Pinned Actions: Outils Menu, Snippets Toggle, Fullscreen Focus */}
+        <div className={`flex items-center gap-1 shrink-0 pl-1.5 border-l ${borderCls}`}>
+          {/* Secondary Actions Dropdown ("Outils") */}
+          <div ref={toolsMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setShowToolsMenu((v) => !v)}
+              aria-haspopup="menu"
+              aria-expanded={showToolsMenu}
+              className={`${compactBtnCls} ${
+                showToolsMenu
+                  ? 'border-sky-500 bg-sky-500/15 text-sky-600 dark:text-sky-400'
+                  : ''
+              }`}
+              title={lang === 'fr' ? 'Plus d’outils (Sélection, Parallèle, Plan, Formater...)' : 'More tools (Selection, Parallel, Explain, Format...)'}
+            >
+              <MoreHorizontal className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{lang === 'fr' ? 'Outils' : 'Tools'}</span>
+            </button>
+
+            {showToolsMenu && (
+              <div
+                role="menu"
+                className={`absolute right-0 top-full mt-1 w-56 p-1 rounded-lg border shadow-lg z-50 ${borderCls} ${
+                  darkMode ? 'bg-slate-900' : 'bg-white'
+                }`}
+              >
+                <button
+                  role="menuitem"
+                  type="button"
+                  onClick={() => {
+                    setShowToolsMenu(false);
+                    setResultsCollapsed(false);
+                    runSelected();
+                  }}
+                  disabled={executing || (editorLanguage === 'sql' && !connectionId)}
+                  className={menuItemCls}
+                  title={t('sql.selection_tip')}
+                >
+                  <span className="flex items-center gap-2">
+                    <Play className="w-3.5 h-3.5 text-sky-500" />
+                    {t('sql.selection')}
+                  </span>
+                </button>
+
+                {editorLanguage === 'sql' && (
+                  <>
+                    <button
+                      role="menuitem"
+                      type="button"
+                      onClick={() => {
+                        setShowToolsMenu(false);
+                        setResultsCollapsed(false);
+                        runParallel();
+                      }}
+                      disabled={executing || !connectionId}
+                      className={menuItemCls}
+                      title={t('sql.parallel_tip')}
+                    >
+                      <span className="flex items-center gap-2">
+                        <Zap className="w-3.5 h-3.5 text-amber-500" />
+                        {t('sql.parallel')}
+                      </span>
+                    </button>
+
+                    <button
+                      role="menuitem"
+                      type="button"
+                      onClick={() => {
+                        setShowToolsMenu(false);
+                        setResultsCollapsed(false);
+                        runExplain();
+                      }}
+                      disabled={!connectionId || !sql.trim()}
+                      className={menuItemCls}
+                      title={t('sql.explain_tip')}
+                    >
+                      <span className="flex items-center gap-2">
+                        <Activity className="w-3.5 h-3.5 text-sky-500" />
+                        {t('sql.explain')}
+                      </span>
+                    </button>
+                  </>
+                )}
+
+                <button
+                  role="menuitem"
+                  type="button"
+                  onClick={() => {
+                    setShowToolsMenu(false);
+                    if (editorLanguage === 'sql') {
+                      setSql((prev) => formatSqlClient(prev));
+                    } else {
+                      editorRef.current?.formatDocument();
+                    }
+                  }}
+                  disabled={!sql.trim()}
+                  className={menuItemCls}
+                >
+                  <span className="flex items-center gap-2">
+                    <Wand2 className="w-3.5 h-3.5 text-indigo-500" />
+                    {lang === 'fr' ? 'Formater' : 'Format'}
+                  </span>
+                </button>
+
+                <div className={`my-1 border-t ${borderCls}`} />
+
+                <button
+                  role="menuitem"
+                  type="button"
+                  onClick={() => {
+                    setShowToolsMenu(false);
+                    editorRef.current?.openFind();
+                  }}
+                  className={menuItemCls}
+                >
+                  <span className="flex items-center gap-2">
+                    <Search className="w-3.5 h-3.5 text-slate-400" />
+                    {lang === 'fr' ? 'Rechercher / Remplacer' : 'Find / Replace'}
+                  </span>
+                  <span className="text-[10px] font-mono text-slate-400">Ctrl+F</span>
+                </button>
+
+                <button
+                  role="menuitem"
+                  type="button"
+                  onClick={() => {
+                    setShowMinimap((prev) => {
+                      const next = !prev;
+                      localStorage.setItem('fb_editor_minimap', next ? '1' : '0');
+                      return next;
+                    });
+                    setShowToolsMenu(false);
+                  }}
+                  className={menuItemCls}
+                >
+                  <span className="flex items-center gap-2">
+                    <Map className="w-3.5 h-3.5 text-slate-400" />
+                    Minimap
+                  </span>
+                  {showMinimap && <Check className="w-3.5 h-3.5 text-sky-500" />}
+                </button>
+
+                <div className={`my-1 border-t ${borderCls}`} />
+
+                <button
+                  role="menuitem"
+                  type="button"
+                  onClick={() => {
+                    setShowToolsMenu(false);
+                    setSql('');
+                  }}
+                  className={`${menuItemCls} ${
+                    darkMode ? 'hover:bg-rose-500/15 hover:text-rose-300' : 'hover:bg-rose-50 hover:text-rose-600'
+                  }`}
+                  title={t('sql.clear_tip')}
+                >
+                  <span className="flex items-center gap-2">
+                    <Eraser className="w-3.5 h-3.5" />
+                    {lang === 'fr' ? 'Effacer l’éditeur' : 'Clear editor'}
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Toggle Snippets Row */}
+          <button
+            type="button"
+            onClick={toggleSnippets}
+            aria-expanded={showSnippets}
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+              showSnippets
+                ? 'border-amber-500/60 bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                : darkMode
+                  ? 'border-slate-700 bg-slate-800/70 hover:bg-slate-800 text-slate-300'
+                  : 'border-slate-300 bg-white hover:bg-slate-100 text-slate-600'
+            }`}
+            title={
+              showSnippets
+                ? lang === 'fr'
+                  ? 'Masquer les snippets'
+                  : 'Hide snippets'
+                : lang === 'fr'
+                  ? 'Afficher les snippets'
+                  : 'Show snippets'
+            }
+          >
+            <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+            <span className="hidden lg:inline">{t('sql.snippets')}</span>
+          </button>
+
+          {/* Toggle Fullscreen Focus Mode */}
+          <button
+            type="button"
+            onClick={() => setFocusMode((v) => !v)}
+            className={`inline-flex items-center justify-center p-1 rounded border text-xs cursor-pointer shrink-0 transition-colors ${
+              focusMode
+                ? 'border-sky-500 bg-sky-500/15 text-sky-600 dark:text-sky-400'
+                : darkMode
+                  ? 'border-slate-700 bg-slate-800/70 hover:bg-slate-800 text-slate-300'
+                  : 'border-slate-300 bg-white hover:bg-slate-100 text-slate-600'
+            }`}
+            title={
+              focusMode
+                ? lang === 'fr'
+                  ? 'Quitter le mode plein écran (Échap)'
+                  : 'Exit fullscreen editor (Esc)'
+                : lang === 'fr'
+                  ? 'Agrandir l’éditeur en plein écran'
+                  : 'Expand editor fullscreen'
+            }
+            aria-label={focusMode ? 'Exit fullscreen editor' : 'Fullscreen editor'}
+          >
+            {focusMode ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+          </button>
+        </div>
+      </div>
+
+      {/* Row 2 (Optional): Quick URI Inline Bar */}
+      {showQuickUri && (
+        <div
+          className={`flex items-center gap-1.5 px-2 py-1 border-b shrink-0 ${borderCls} ${
+            darkMode ? 'bg-slate-900/80' : 'bg-slate-50/90'
+          }`}
+        >
+          <Link2 className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+          <input
+            type={revealQuickUri ? 'text' : 'password'}
+            autoComplete="off"
+            spellCheck={false}
+            value={quickUri}
+            onChange={(e) => setQuickUri(e.target.value)}
+            placeholder={t('conn.uri_quick_placeholder')}
+            className={`flex-1 min-w-0 max-w-lg px-2 py-0.5 rounded border text-[11px] font-mono outline-none ${
+              darkMode
+                ? 'bg-slate-950 border-slate-700 text-slate-100 focus:border-sky-500'
+                : 'bg-white border-slate-300 text-slate-900 focus:border-sky-600'
+            }`}
+          />
+          <button
+            type="button"
+            onClick={() => setRevealQuickUri((v) => !v)}
+            className="p-1 rounded hover:bg-slate-500/10 text-slate-500 cursor-pointer shrink-0"
+            title={revealQuickUri ? t('conn.uri_hide') : t('conn.uri_show')}
+          >
+            {revealQuickUri ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+          </button>
+          {quickUri && (
+            <button
+              type="button"
+              onClick={() => setQuickUri('')}
+              className="p-1 rounded hover:bg-rose-500/10 text-slate-400 hover:text-rose-500 cursor-pointer shrink-0"
+              title={t('conn.uri_clear')}
+            >
+              <X className="w-3 h-3" />
+            </button>
+          )}
+          {quickUri.trim() && (() => {
+            const p = parseConnectionUri(quickUri.trim());
+            return p.ok ? (
+              <span className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400 whitespace-nowrap shrink-0">
+                {p.engineLabel}
+              </span>
+            ) : (
+              <span
+                className="text-[10px] font-medium text-rose-500 whitespace-nowrap max-w-36 truncate shrink-0"
+                title={p.error}
+              >
+                URI invalide
+              </span>
+            );
+          })()}
+          <button
+            type="button"
+            onClick={() => setShowQuickUri(false)}
+            className="ml-auto p-0.5 rounded hover:bg-slate-500/15 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer shrink-0"
+            title={lang === 'fr' ? 'Fermer' : 'Close'}
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Row 2 (Optional, Collapsible): Horizontally Scrollable Snippets Bar */}
+      {showSnippets && !focusMode && (
+        <div
+          className={`flex items-center gap-1.5 px-2 py-1 border-b text-[11px] shrink-0 overflow-x-auto cb-scrollbar flex-nowrap ${borderCls} ${
+            darkMode ? 'bg-slate-900/60' : 'bg-slate-50/70'
+          }`}
+        >
+          <Sparkles className="w-3 h-3 text-amber-500 shrink-0" />
+          <span className="text-slate-400 shrink-0">{t('sql.snippets')}</span>
           {SAMPLE_SNIPPETS.map((sn) => (
             <button
               key={sn.label}
+              type="button"
               onClick={() => setSql(sn.sql)}
-              className={`px-2 py-0.5 rounded border cursor-pointer whitespace-nowrap ${
+              className={`px-2 py-0.5 rounded border cursor-pointer whitespace-nowrap shrink-0 ${
                 darkMode
                   ? 'border-slate-700 hover:bg-slate-800 text-slate-300'
                   : 'border-slate-200 bg-white hover:bg-slate-100 text-slate-600'
@@ -759,8 +957,16 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
               {sn.label}
             </button>
           ))}
+          <button
+            type="button"
+            onClick={toggleSnippets}
+            className="ml-auto p-0.5 rounded hover:bg-slate-500/15 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer shrink-0"
+            title={lang === 'fr' ? 'Masquer les snippets' : 'Hide snippets'}
+          >
+            <X className="w-3 h-3" />
+          </button>
         </div>
-      </div>
+      )}
 
       {/* Inline Save Script prompt */}
       {savingName !== null && (
@@ -804,18 +1010,25 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
 
       {/* Resizable Split Workspace: SQL Editor (top) + Results/Explain/History (bottom) */}
       <div ref={splitContainerRef} className="flex-1 flex flex-col min-h-0">
-        <div style={{ height: `${editorPercent}%` }} className="min-h-24 shrink-0 overflow-hidden">
+        <div
+          style={
+            focusMode || resultsCollapsed ? undefined : { height: `${editorPercent}%` }
+          }
+          className={`flex flex-col overflow-hidden ${
+            focusMode || resultsCollapsed ? 'flex-1 min-h-0' : 'min-h-24 shrink-0'
+          }`}
+        >
           {editorLanguage === 'markdown' && mdViewMode === 'preview' ? (
             <div
-              className={`h-full overflow-y-auto cb-scrollbar p-4 ${
+              className={`flex-1 h-full overflow-y-auto cb-scrollbar p-4 ${
                 darkMode ? 'bg-slate-950' : 'bg-white'
               }`}
             >
               <MarkdownRenderer source={sql} darkMode={darkMode} />
             </div>
           ) : editorLanguage === 'markdown' && mdViewMode === 'split' ? (
-            <div className="h-full grid grid-cols-1 md:grid-cols-2 min-h-0">
-              <div className={`min-h-0 border-r ${borderCls}`}>
+            <div className="flex-1 h-full grid grid-cols-1 md:grid-cols-2 min-h-0">
+              <div className={`flex flex-col min-h-0 border-r ${borderCls}`}>
                 <SqlCodeEditor
                   ref={editorRef}
                   value={sql}
@@ -862,67 +1075,77 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
         </div>
 
         {/* Draggable Horizontal Splitter */}
-        <div
-          role="separator"
-          aria-orientation="horizontal"
-          aria-label="Resize SQL editor and results panel"
-          aria-valuenow={Math.round(editorPercent)}
-          aria-valuemin={15}
-          aria-valuemax={85}
-          tabIndex={0}
-          title={t('sql.split_tooltip')}
-          onPointerDown={(e) => {
-            e.preventDefault();
-            setIsDraggingSplit(true);
-          }}
-          onDoubleClick={() => {
-            setEditorPercent(38);
-            localStorage.setItem('cb_sql_editor_split_pct', '38');
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        {!focusMode && !resultsCollapsed && (
+          <div
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label="Resize SQL editor and results panel"
+            aria-valuenow={Math.round(editorPercent)}
+            aria-valuemin={15}
+            aria-valuemax={85}
+            tabIndex={0}
+            title={t('sql.split_tooltip')}
+            onPointerDown={(e) => {
               e.preventDefault();
-              const delta = e.key === 'ArrowUp' ? -4 : 4;
-              setEditorPercent((prev) => {
-                const next = Math.min(85, Math.max(15, prev + delta));
-                localStorage.setItem('cb_sql_editor_split_pct', String(next));
-                return next;
-              });
-            }
-          }}
-          className={`group relative h-2 shrink-0 flex items-center justify-center border-y cursor-row-resize select-none transition-colors outline-none focus-visible:ring-2 focus-visible:ring-sky-500 ${borderCls} ${
-            isDraggingSplit
-              ? 'bg-sky-500/25 border-sky-500'
-              : darkMode
-                ? 'bg-slate-900 hover:bg-slate-800'
-                : 'bg-slate-100 hover:bg-slate-200'
-          }`}
-        >
-          <GripHorizontal
-            className={`w-4 h-3 transition-colors ${
+              setIsDraggingSplit(true);
+            }}
+            onDoubleClick={() => {
+              setEditorPercent(54);
+              localStorage.setItem('cb_sql_editor_split_pct', '54');
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+                e.preventDefault();
+                const delta = e.key === 'ArrowUp' ? -4 : 4;
+                setEditorPercent((prev) => {
+                  const next = Math.min(85, Math.max(15, prev + delta));
+                  localStorage.setItem('cb_sql_editor_split_pct', String(next));
+                  return next;
+                });
+              }
+            }}
+            className={`group relative h-2 shrink-0 flex items-center justify-center border-y cursor-row-resize select-none transition-colors outline-none focus-visible:ring-2 focus-visible:ring-sky-500 ${borderCls} ${
               isDraggingSplit
-                ? 'text-sky-500'
+                ? 'bg-sky-500/25 border-sky-500'
                 : darkMode
-                  ? 'text-slate-600 group-hover:text-sky-400'
-                  : 'text-slate-400 group-hover:text-sky-600'
+                  ? 'bg-slate-900 hover:bg-slate-800'
+                  : 'bg-slate-100 hover:bg-slate-200'
             }`}
-          />
-        </div>
+          >
+            <GripHorizontal
+              className={`w-4 h-3 transition-colors ${
+                isDraggingSplit
+                  ? 'text-sky-500'
+                  : darkMode
+                    ? 'text-slate-600 group-hover:text-sky-400'
+                    : 'text-slate-400 group-hover:text-sky-600'
+              }`}
+            />
+          </div>
+        )}
 
         {/* Bottom Panel: Results / Explain Plan / SQL History */}
-        <div className="flex-1 flex flex-col min-h-0">
+        {!focusMode && (
+        <div
+          className={`flex flex-col min-h-0 ${
+            resultsCollapsed ? 'shrink-0 border-t ' + borderCls : 'flex-1'
+          }`}
+        >
           <div
-            className={`flex items-center justify-between px-3 py-1.5 border-b text-xs ${borderCls} ${
+            className={`flex items-center justify-between gap-2 px-2 py-1 border-b text-xs shrink-0 ${borderCls} ${
               darkMode ? 'bg-slate-900 text-slate-300' : 'bg-slate-100 text-slate-700'
             }`}
           >
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1 min-w-0 flex-1 overflow-x-auto cb-scrollbar flex-nowrap">
               {bottomMode === 'results' &&
                 execInfo?.results.map((res, idx) => (
                   <button
                     key={idx}
-                    onClick={() => setActiveResultIdx(idx)}
-                    className={`px-2.5 py-1 rounded text-xs font-medium cursor-pointer ${
+                    onClick={() => {
+                      setResultsCollapsed(false);
+                      setActiveResultIdx(idx);
+                    }}
+                    className={`px-2 py-0.5 rounded text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 ${
                       activeResultIdx === idx
                         ? darkMode
                           ? 'bg-slate-800 text-sky-400 border border-slate-700'
@@ -935,8 +1158,11 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
                 ))}
 
               <button
-                onClick={() => setBottomMode('results')}
-                className={`px-2.5 py-1 rounded text-xs font-medium cursor-pointer ${
+                onClick={() => {
+                  setResultsCollapsed(false);
+                  setBottomMode('results');
+                }}
+                className={`px-2 py-0.5 rounded text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 ${
                   bottomMode === 'results' && (!execInfo || execInfo.results.length === 0)
                     ? darkMode
                       ? 'bg-slate-800 text-sky-400'
@@ -948,8 +1174,11 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
               </button>
 
               <button
-                onClick={() => setBottomMode('messages')}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium cursor-pointer ${
+                onClick={() => {
+                  setResultsCollapsed(false);
+                  setBottomMode('messages');
+                }}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 ${
                   bottomMode === 'messages'
                     ? darkMode
                       ? 'bg-slate-800 text-sky-400'
@@ -962,8 +1191,11 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
               </button>
 
               <button
-                onClick={() => setBottomMode('errors')}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium cursor-pointer ${
+                onClick={() => {
+                  setResultsCollapsed(false);
+                  setBottomMode('errors');
+                }}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 ${
                   bottomMode === 'errors'
                     ? darkMode
                       ? 'bg-slate-800 text-rose-400'
@@ -978,8 +1210,11 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
               </button>
 
               <button
-                onClick={runExplain}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium cursor-pointer ${
+                onClick={() => {
+                  setResultsCollapsed(false);
+                  runExplain();
+                }}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 ${
                   bottomMode === 'explain'
                     ? darkMode
                       ? 'bg-slate-800 text-sky-400'
@@ -993,10 +1228,11 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
 
               <button
                 onClick={() => {
+                  setResultsCollapsed(false);
                   loadHistory();
                   setBottomMode('history');
                 }}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium cursor-pointer ${
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 ${
                   bottomMode === 'history'
                     ? darkMode
                       ? 'bg-slate-800 text-sky-400'
@@ -1009,37 +1245,64 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
               </button>
             </div>
 
-            {execInfo && (
-              <div className="flex items-center gap-3 tabular-nums text-[11px]">
-                {execInfo.warehouseName && (
-                  <span className="font-mono text-cyan-600 dark:text-cyan-400">
-                    {execInfo.warehouseName}
-                  </span>
-                )}
-                {typeof execInfo.bytesScanned === 'number' && (
-                  <span className="text-slate-500">{formatBytes(execInfo.bytesScanned)}</span>
-                )}
-                {execInfo.maskedColumns && execInfo.maskedColumns.length > 0 && (
-                  <span className="inline-flex items-center gap-1 text-rose-500 font-medium">
-                    <Lock className="w-3 h-3" />
-                    PII Masked ({execInfo.maskedColumns.length})
-                  </span>
-                )}
-                {execInfo.error ? (
-                  <span className="inline-flex items-center gap-1 text-rose-500 font-medium">
-                    <AlertCircle className="w-3.5 h-3.5" />
-                    {execInfo.error}
-                  </span>
+            <div className="flex items-center gap-2 shrink-0">
+              {execInfo && (
+                <div className="hidden md:flex items-center gap-2 tabular-nums text-[11px]">
+                  {execInfo.warehouseName && (
+                    <span className="font-mono text-cyan-600 dark:text-cyan-400">
+                      {execInfo.warehouseName}
+                    </span>
+                  )}
+                  {typeof execInfo.bytesScanned === 'number' && (
+                    <span className="text-slate-500">{formatBytes(execInfo.bytesScanned)}</span>
+                  )}
+                  {execInfo.maskedColumns && execInfo.maskedColumns.length > 0 && (
+                    <span className="inline-flex items-center gap-1 text-rose-500 font-medium">
+                      <Lock className="w-3 h-3" />
+                      PII Masked ({execInfo.maskedColumns.length})
+                    </span>
+                  )}
+                  {execInfo.error ? (
+                    <span className="inline-flex items-center gap-1 text-rose-500 font-medium max-w-44 truncate">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{execInfo.error}</span>
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-medium max-w-52 truncate">
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{execInfo.statusMessage}</span>
+                    </span>
+                  )}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setResultsCollapsed((v) => !v)}
+                className={`p-1 rounded hover:bg-slate-500/15 cursor-pointer ${
+                  darkMode ? 'text-slate-400 hover:text-slate-200' : 'text-slate-500 hover:text-slate-800'
+                }`}
+                title={
+                  resultsCollapsed
+                    ? lang === 'fr'
+                      ? 'Déplier le panneau résultats'
+                      : 'Expand results panel'
+                    : lang === 'fr'
+                      ? 'Réduire le panneau résultats'
+                      : 'Collapse results panel'
+                }
+                aria-label={resultsCollapsed ? 'Expand results panel' : 'Collapse results panel'}
+              >
+                {resultsCollapsed ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
                 ) : (
-                  <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-medium">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    {execInfo.statusMessage}
-                  </span>
+                  <ChevronDown className="w-3.5 h-3.5" />
                 )}
-              </div>
-            )}
+              </button>
+            </div>
           </div>
 
+          {!resultsCollapsed && (
           <div className="flex-1 min-h-0 overflow-auto cb-scrollbar">
             {bottomMode === 'messages' ? (
               <div className="p-4">
@@ -1302,12 +1565,14 @@ export const SqlEditorTab: React.FC<SqlEditorTabProps> = ({
               </div>
             ) : null}
           </div>
+          )}
         </div>
+        )}
       </div>
 
       {/* VS Code-style Status Bar */}
       <div
-        className={`flex flex-wrap items-center justify-between gap-3 px-3 py-1 border-t text-[11px] font-mono shrink-0 ${borderCls} ${
+        className={`flex items-center justify-between gap-3 px-2.5 py-0.5 border-t text-[11px] font-mono shrink-0 overflow-x-auto cb-scrollbar flex-nowrap whitespace-nowrap ${borderCls} ${
           darkMode ? 'bg-slate-900 text-slate-400' : 'bg-slate-100 text-slate-600'
         }`}
       >

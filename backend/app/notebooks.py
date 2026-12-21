@@ -291,7 +291,7 @@ def _require_db(db: Session | None) -> Session:
     if db is None:
         raise HTTPException(
             status_code=503,
-            detail="DATABASE_URL is not configured. Attach PostgreSQL for persistent notebooks.",
+            detail="storage_mode=ephemeral: DATABASE_URL is not configured. Configure DATABASE_URL to enable persistent notebooks.",
         )
     return db
 

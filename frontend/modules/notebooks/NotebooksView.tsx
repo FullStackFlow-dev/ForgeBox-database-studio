@@ -15,8 +15,9 @@ import type {
   NotebookKernelMode,
   NotebookKernelState,
   NotebookSummary,
+  StorageMode,
 } from '../../shared/types';
-import { api } from '../../services/api/client';
+import { api, isPersistenceUnavailableError } from '../../services/api/client';
 import { useI18n } from '../../shared/i18n';
 import { KernelToolbar } from './KernelToolbar';
 import { NotebookCell } from './NotebookCell';
@@ -26,6 +27,7 @@ import { SecretsModal } from './SecretsModal';
 interface NotebooksViewProps {
   connections: ConnectionConfig[];
   darkMode: boolean;
+  storageMode?: StorageMode | null;
 }
 
 function makeCellId(): string {
@@ -40,6 +42,7 @@ function splitToLines(text: string): string[] {
 export const NotebooksView: React.FC<NotebooksViewProps> = ({
   connections,
   darkMode,
+  storageMode,
 }) => {
   const { lang, t } = useI18n();
   const [summaries, setSummaries] = useState<NotebookSummary[]>([]);
@@ -97,9 +100,13 @@ export const NotebooksView: React.FC<NotebooksViewProps> = ({
       }
       setWarehouses(whRes.warehouses || []);
     } catch (err) {
+      if (isPersistenceUnavailableError(err) || storageMode === 'ephemeral') {
+        setSummaries([]);
+        return;
+      }
       setErrorMsg(err instanceof Error ? err.message : 'Failed to load notebooks');
     }
-  }, []);
+  }, [storageMode]);
 
   useEffect(() => {
     loadMetadata(activeDoc?.id);
@@ -143,7 +150,13 @@ export const NotebooksView: React.FC<NotebooksViewProps> = ({
       setIsDirty(false);
       await loadMetadata();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to create notebook');
+      setErrorMsg(
+        isPersistenceUnavailableError(err)
+          ? t('storage.write_blocked')
+          : err instanceof Error
+            ? err.message
+            : 'Failed to create notebook',
+      );
     }
   }
 
@@ -195,7 +208,13 @@ export const NotebooksView: React.FC<NotebooksViewProps> = ({
         setIsDirty(false);
         await loadMetadata();
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'Failed to insert example');
+        setErrorMsg(
+          isPersistenceUnavailableError(err)
+            ? t('storage.write_blocked')
+            : err instanceof Error
+              ? err.message
+              : 'Failed to insert example',
+        );
       }
       return;
     }
@@ -222,7 +241,13 @@ export const NotebooksView: React.FC<NotebooksViewProps> = ({
       setIsDirty(false);
       await loadMetadata();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to save notebook');
+      setErrorMsg(
+        isPersistenceUnavailableError(err)
+          ? t('storage.write_blocked')
+          : err instanceof Error
+            ? err.message
+            : 'Failed to save notebook',
+      );
     } finally {
       setIsSaving(false);
     }
@@ -239,7 +264,13 @@ export const NotebooksView: React.FC<NotebooksViewProps> = ({
       setConfirmDeleteId(null);
       await loadMetadata();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to delete notebook');
+      setErrorMsg(
+        isPersistenceUnavailableError(err)
+          ? t('storage.write_blocked')
+          : err instanceof Error
+            ? err.message
+            : 'Failed to delete notebook',
+      );
     }
   }
 
@@ -265,7 +296,13 @@ export const NotebooksView: React.FC<NotebooksViewProps> = ({
       setIsDirty(false);
       await loadMetadata();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : t('nb.import_error'));
+      setErrorMsg(
+        isPersistenceUnavailableError(err)
+          ? t('storage.write_blocked')
+          : err instanceof Error
+            ? err.message
+            : t('nb.import_error'),
+      );
     }
   }
 
