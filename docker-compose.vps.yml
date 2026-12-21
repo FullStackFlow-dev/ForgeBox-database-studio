@@ -1,8 +1,11 @@
 # Portable VPS Docker Compose deployment (migrated from Cloud Run image)
-# Usage:
-#   1. Copy .env.example to .env and set POSTGRES_PASSWORD, DATABASE_URL, CONNECTION_SECRET_KEY
+# Usage (default — lightweight studio + PostgreSQL, no Jupyter gateway):
+#   1. Copy .env.example to .env (chmod 600 .env) and set POSTGRES_PASSWORD, CONNECTION_SECRET_KEY
 #   2. Run: docker compose -f docker-compose.vps.yml up -d --build
 #   3. Place Caddy / Nginx / Cloudflare Tunnel in front of 127.0.0.1:8080 for HTTPS.
+#
+# Optional Notebooks Python/FastAPI runtime (NOT active by default):
+#   docker compose -f docker-compose.vps.yml --profile notebooks up -d --build
 
 name: forgebox-vps
 
@@ -21,10 +24,16 @@ services:
       PORT: 8080
       APP_PORT: 8080
       AUTH_MODE: ${AUTH_MODE:-local}
+      ALLOW_SQLITE_FALLBACK: ${ALLOW_SQLITE_FALLBACK:-false}
       CONNECTION_SECRET_KEY: ${CONNECTION_SECRET_KEY:?Set CONNECTION_SECRET_KEY in .env}
       DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-forgebox}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-forgebox}}
       NOTEBOOK_KERNEL_MODE: ${NOTEBOOK_KERNEL_MODE:-mock_sql}
+      JUPYTER_GATEWAY_URL: ${JUPYTER_GATEWAY_URL:-}
+      JUPYTER_GATEWAY_TOKEN: ${JUPYTER_GATEWAY_TOKEN:-}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080}
+    # Optional persistent volume if you ever mount local data or dev SQLite snapshots
+    # volumes:
+    #   - forgebox_data:/app/.data
     depends_on:
       postgres:
         condition: service_healthy
@@ -55,8 +64,39 @@ services:
     networks:
       - forgebox-vps-net
 
+  # Optional FastAPI + Python Notebooks runtime (disabled unless --profile notebooks is passed)
+  notebooks:
+    profiles: ["notebooks"]
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: forgebox-notebooks
+    restart: unless-stopped
+    environment:
+      APP_ENV: production
+      PORT: 8000
+      DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-forgebox}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-forgebox}}
+      CONNECTION_SECRET_KEY: ${CONNECTION_SECRET_KEY:?Set CONNECTION_SECRET_KEY in .env}
+      NOTEBOOK_KERNEL_MODE: ${NOTEBOOK_KERNEL_MODE:-local_python}
+      WEB_CONCURRENCY: 1
+    volumes:
+      - forgebox_py_env:/opt/forgebox_packages
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+    networks:
+      - forgebox-vps-net
+
 volumes:
   forgebox_pg_data:
+  forgebox_py_env:
+  # forgebox_data:
 
 networks:
   forgebox-vps-net:
